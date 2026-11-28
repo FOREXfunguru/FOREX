@@ -1,23 +1,23 @@
 from __future__ import division
 import logging
 
-from trading_journal.constants import ALLOWED_ATTRBS
-from api.oanda.connect import Connect
+from forex.trading_journal.constants import ALLOWED_ATTRBS
+from forex.api.oanda.connect import Connect
 from datetime import datetime
 from forex.harea import HArea
 from forex.pivot import PivotList
-from utils import (
+from forex.utils import (
     add_pips2price,
     calculate_pips,
     try_parsing_date,
     substract_pips2price
     )
-from trading_journal.trade_utils import (
+from forex.trading_journal.trade_utils import (
     gen_datelist,
     check_candle_overlap,
     init_clist
 )
-from params import trade_params, trade_management_params
+from forex.params import trade_params, trade_management_params
 
 t_logger = logging.getLogger(__name__)
 t_logger.setLevel(logging.INFO)

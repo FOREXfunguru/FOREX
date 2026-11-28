@@ -1,7 +1,7 @@
 import pytest
 import datetime
 
-from utils import calculate_profit, is_even_hour
+from forex.utils import calculate_profit, is_even_hour
 
 prices = [((0.69200, 0.68750), "short", "AUD_USD", -45),
           ((0.69200, 0.68750), "long", "AUD_USD", 45),

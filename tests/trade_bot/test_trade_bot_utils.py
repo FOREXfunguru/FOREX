@@ -3,7 +3,7 @@ import pytest
 import numpy as np
 
 from forex.harea import HAreaList, HArea
-from trade_bot.trade_bot_utils import (
+from forex.trade_bot.trade_bot_utils import (
     adjust_SL_pips,
     get_trade_type,
     adjust_SL_candles,

@@ -3,12 +3,12 @@ import logging
 from typing import List
 from datetime import datetime, timedelta
 
-from utils import (periodToDelta,
+from forex.utils import (periodToDelta,
                    try_parsing_date,
                    add_pips2price,
                    substract_pips2price)
-from params import trade_params
-from api.oanda.connect import Connect
+from forex.params import trade_params
+from forex.api.oanda.connect import Connect
 from forex.candle import Candle, CandleList
 
 t_logger = logging.getLogger(__name__)

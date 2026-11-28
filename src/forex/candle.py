@@ -11,8 +11,8 @@ import pandas as pd
 import matplotlib
 from pandas.plotting import register_matplotlib_converters
 
-from utils import try_parsing_date, calculate_pips
-from params import clist_params
+from forex.utils import try_parsing_date, calculate_pips
+from forex.params import clist_params
 
 register_matplotlib_converters()
 matplotlib.use("PS")

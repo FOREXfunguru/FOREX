@@ -1,6 +1,6 @@
 import os
 
-from trading_journal.trade_journal import TradeJournal
+from forex.trading_journal.trade_journal import TradeJournal
 
 
 def test_fetch_trades(tjO):

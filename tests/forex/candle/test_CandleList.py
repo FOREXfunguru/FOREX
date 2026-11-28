@@ -7,7 +7,7 @@ import os
 import logging
 import datetime
 
-from utils import DATA_DIR
+from datadir import DATA_DIR
 from forex.candle import CandleList
 
 

@@ -15,37 +15,36 @@ A Python library for working with forex price data from the OANDA v3 REST API. I
 
 | Path | Purpose |
 |------|---------|
-| `api/oanda/connect.py` | `Connect` class: a REST client for OANDA (`query`, `fetch_candle`, ...) |
-| `api/params.py` | API settings (base URL, alignment timezone, and similar) |
-| `forex/candle.py` | `Candle` and `CandleList` (RSI, plotting, pickling) |
-| `forex/candlelist_utils.py` | `calc_SR`, `calc_atr`, `calc_diff` |
-| `forex/pivot.py` | `Pivot`, `PivotList` (ZigZag-based pivot detection, merging) |
-| `forex/segment.py` | `Segment`, `SegmentList` |
-| `forex/harea.py` | `HArea`, `HAreaList` (horizontal support/resistance areas) |
-| `trade_bot/` | `TradeBot` and helpers for stop-loss adjustment and trade prep |
-| `trading_journal/` | `TradeJournal`, `Trade`, and the `OpenTrade` strategy subclasses (`UnawareTrade`, `AwareTrade`, `BreakEvenTrade`, `TrackingTrade`, `TrackingAwareTrade`) |
-| `params.py` | Dataclasses holding the tunable parameters for each component |
-| `utils.py` | Shared helpers: pip math, date parsing, timeframe conversion, YAML config loading; defines `ROOT_DIR` and `DATA_DIR` |
-| `tests/` | pytest suite that mirrors the package layout; `tests/data/` holds the fixtures |
+| `src/forex/api/oanda/connect.py` | `Connect` class: a REST client for OANDA (`query`, `fetch_candle`, ...) |
+| `src/forex/api/params.py` | API settings (base URL, alignment timezone, and similar) |
+| `src/forex/candle.py` | `Candle` and `CandleList` (RSI, plotting, pickling) |
+| `src/forex/candlelist_utils.py` | `calc_SR`, `calc_atr`, `calc_diff` |
+| `src/forex/pivot.py` | `Pivot`, `PivotList` (ZigZag-based pivot detection, merging) |
+| `src/forex/segment.py` | `Segment`, `SegmentList` |
+| `src/forex/harea.py` | `HArea`, `HAreaList` (horizontal support/resistance areas) |
+| `src/forex/trade_bot/` | `TradeBot` and helpers for stop-loss adjustment and trade prep |
+| `src/forex/trading_journal/` | `TradeJournal`, `Trade`, and the `OpenTrade` strategy subclasses (`UnawareTrade`, `AwareTrade`, `BreakEvenTrade`, `TrackingTrade`, `TrackingAwareTrade`) |
+| `src/forex/params.py` | Dataclasses holding the tunable parameters for each component |
+| `utils.py` | Shared helpers: pip math, date parsing, timeframe conversion, YAML config loading |
+| `tests/` | pytest suite that mirrors the package layout; `tests/data/` holds the fixtures and `tests/datadir.py` defines `DATA_DIR` |
 
-There is no `setup.py` or `pyproject.toml`. Modules import each other from the repo root (`from forex.candle import CandleList`, `from utils import ...`, `from params import ...`), so **the repo root must be on `PYTHONPATH`**.
+Everything lives in one installable package, `forex`, under `src/` and configured in `pyproject.toml`. Always import through it: `from forex.candle import CandleList`, `from forex.utils import ...`, `from forex.params import ...`, `from forex.trade_bot.trade_bot import TradeBot`. Never use bare `utils` or `params` imports.
 
 ## Setup
 
 CI runs on Python 3.9.
 
 ```bash
-python -m pip install -r requirements.txt
-pip install pytest
-export PYTHONPATH=$PWD
+pip install -e ".[test]"
 ```
+
+CI installs the pinned versions from `requirements.txt` and then installs the package with `pip install --no-deps -e .`. `PYTHONPATH` is not needed. pytest adds `src/` and `tests/` to the path itself (see `[tool.pytest.ini_options]` in `pyproject.toml`).
 
 ## Running tests
 
 Run tests from the directories that CI uses. Some conftest fixtures are scoped per directory.
 
 ```bash
-export PYTHONPATH=$PWD
 (cd tests/forex && pytest -v)
 (cd tests/api && pytest -v)
 (cd tests && pytest -v trade_bot/)
@@ -67,15 +66,15 @@ Run a single test with `pytest tests/forex/candle/test_CandleList.py::test_name 
 - Pickled `CandleList`, `Segment`, and `SegmentList` objects live in `tests/data/*.pckl` and load through fixtures in `tests/conftest.py` and `tests/forex/conftest.py`.
 - `tests/data/create_pickled_data.py` regenerates them. It needs API access.
 - If you change the attributes or `__slots__` of a pickled class, the existing `.pckl` files may stop loading. Regenerate them, or keep the change backward compatible.
-- Build fixture paths from `utils.DATA_DIR`, never from hard-coded absolute paths.
+- Build fixture paths from `DATA_DIR` (`from datadir import DATA_DIR`), never from hard-coded absolute paths.
 
 ## Conventions
 
-- Configuration lives in the dataclasses in `params.py` and `api/params.py`. Add new tunables there with a comment and a default. Don't scatter magic numbers through the code. Some dataclasses check their values in `__post_init__`, so keep that pattern.
+- Configuration lives in the dataclasses in `forex/params.py` and `forex/api/params.py`. Add new tunables there with a comment and a default. Don't scatter magic numbers through the code. Some dataclasses check their values in `__post_init__`, so keep that pattern.
 - Many classes define `__slots__`. Adding an attribute means updating `__slots__` too.
 - Each module creates its own logger (`logging.getLogger(__name__)`). Use it instead of `print`.
 - Instruments use OANDA notation (`AUD_USD`). Timeframes use OANDA granularities (`D`, `H12`, `H8`, `H4`, `H2`, `H1`, ...).
-- Pip calculations depend on the pair (for example, JPY pairs). Use `utils.calculate_pips`, `add_pips2price`, and `substract_pips2price` instead of doing the arithmetic inline.
+- Pip calculations depend on the pair (for example, JPY pairs). Use `forex.utils.calculate_pips`, `add_pips2price`, and `substract_pips2price` instead of doing the arithmetic inline.
 - Use type hints and docstrings on public functions and classes, matching the existing style.
 - Add or update tests under the matching `tests/` subdirectory whenever behaviour changes.
 

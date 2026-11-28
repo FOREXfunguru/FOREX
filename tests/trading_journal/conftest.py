@@ -1,8 +1,8 @@
 import pytest
 
-from trading_journal.open_trade import UnawareTrade
-from trading_journal.trade_journal import TradeJournal
-from utils import DATA_DIR
+from forex.trading_journal.open_trade import UnawareTrade
+from forex.trading_journal.trade_journal import TradeJournal
+from datadir import DATA_DIR
 
 
 @pytest.fixture

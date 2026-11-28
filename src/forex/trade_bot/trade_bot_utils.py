@@ -4,10 +4,10 @@ from typing import Tuple
 
 from forex.harea import HAreaList
 from forex.candle import Candle, CandleList
-from trading_journal.trade import Trade
+from forex.trading_journal.trade import Trade
 from forex.pivot import PivotList
-from params import trade_params, tradebot_params
-from utils import add_pips2price, substract_pips2price
+from forex.params import trade_params, tradebot_params
+from forex.utils import add_pips2price, substract_pips2price
 
 # create logger
 t_logger = logging.getLogger(__name__)

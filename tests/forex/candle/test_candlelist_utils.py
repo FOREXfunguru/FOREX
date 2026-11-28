@@ -1,7 +1,7 @@
 import datetime
 
 from forex.candlelist_utils import calc_SR,  calc_atr
-from params import pivots_params
+from forex.params import pivots_params
 from forex.pivot import PivotList
 
 

@@ -16,27 +16,25 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+          pip install --no-deps -e .
+          pip install pytest
       - name: Test forex library with pytest
         run: |
-          export PYTHONPATH=$PWD
           export TOKEN=${{ secrets.OANDA_TOKEN  }}
-          pip install pytest && cd tests/forex/
+          cd tests/forex/
           pytest -s -v
       - name: Test api library with pytest
         run: |
-          export PYTHONPATH=$PWD
           export TOKEN=${{ secrets.OANDA_TOKEN  }}
-          pip install pytest && cd tests/api/
+          cd tests/api/
           pytest -s -v
       - name: Test trade_bot library with pytest
         run: |
-          export PYTHONPATH=$PWD
           export TOKEN=${{ secrets.OANDA_TOKEN  }}
-          pip install pytest && cd tests
+          cd tests
           pytest -s -v trade_bot/
       - name: Test trading_journal library with pytest
         run: |
-          export PYTHONPATH=$PWD
           export TOKEN=${{ secrets.OANDA_TOKEN  }}
-          pip install pytest && cd tests
+          cd tests
           pytest -s -v trading_journal/

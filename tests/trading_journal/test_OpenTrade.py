@@ -1,16 +1,16 @@
 import pytest
 import datetime
 
-from trading_journal.open_trade import (
+from forex.trading_journal.open_trade import (
     OpenTrade,
     BreakEvenTrade,
     AwareTrade,
     UnawareTrade,
     TrackingTrade,
 )
-from trading_journal.trade_utils import check_timeframes_fractions
+from forex.trading_journal.trade_utils import check_timeframes_fractions
 from data_for_tests import trades1, trades_entered, trades_for_test_run
-from params import trade_management_params
+from forex.params import trade_management_params
 
 
 class TestOpenTrade:
