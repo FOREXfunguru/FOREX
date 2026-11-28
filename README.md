@@ -1,24 +1,54 @@
 # FOREX
 
-Python library to handle different kind of operations with the OANDA API.  
-It can be used for analyzing the trades recorded in a trading journal and 
-will calculate different features for each of the recorded trades that can
-be used in order to train a binary classifier that can be used in order to
-predict the outcome of new trades
+A Python library for analysing forex price data from the OANDA v3 REST API. It can:
 
+- fetch candles and compute indicators such as RSI
+- find pivots and support/resistance areas
+- scan a period for candidate trades with a rule-based trading bot
+- replay trades under different trade-management strategies
 
+It can also read trades from an Excel trading journal and calculate features for each one. Those features can be used to train a binary classifier that predicts the outcome of new trades.
 
 ## Installation
 
-Install directly from GitHub:
+Install directly from GitHub. It needs Python 3.12 or newer:
 
 ```bash
 pip install git+https://github.com/FOREXfunguru/FOREX.git
 ```
 
-It needs Python 3.12 or newer.
+Fetching data from OANDA needs an API token in the `TOKEN` environment variable.
 
-For development, clone the repo and use [uv](https://docs.astral.sh/uv/) to create an environment with the locked dependencies:
+## Quick example
+
+```python
+from forex.api.oanda.connect import Connect
+from forex.pivot import PivotList
+from forex.candlelist_utils import calc_SR
+
+clist = Connect("AUD_USD", "D").query("2019-01-01T22:00:00", "2019-12-31T22:00:00")
+srs = calc_SR(PivotList(clist=clist))
+print(srs.print())
+```
+```
+Selected number of pivot threshold: 4.0
+Selected tot score threshold: 1263.1
+#pair timeframe upper-price-lower no_pivots tot_score
+AUD_USD D 0.6779-0.6754-0.6729 4.0 1345.9
+AUD_USD D 0.7079-0.7054-0.7029 4.0 1319.7
+```
+
+## Documentation
+
+- [Getting started](docs/getting-started.md)
+- [Market data](docs/market-data.md): candles, candle lists and the API client
+- [Pivots and support/resistance](docs/pivots-and-sr.md)
+- [Trade bot](docs/trade-bot.md)
+- [Trades and the trading journal](docs/trading-journal.md)
+- [Configuration](docs/configuration.md)
+- [Development](docs/development.md): set up, tests and CI
+
+## Development
 
 ```bash
 git clone https://github.com/FOREXfunguru/FOREX.git
@@ -27,12 +57,4 @@ uv sync --extra test
 uv run pytest tests/forex
 ```
 
-Then import from the `forex` package, for example:
-
-```python
-from forex.candle import CandleList
-from forex.trade_bot.trade_bot import TradeBot
-from forex.trading_journal.trade_journal import TradeJournal
-```
-
-Fetching data from OANDA needs an API token in the `TOKEN` environment variable.
+The tests run offline, using recorded API responses. See [Development](docs/development.md).
