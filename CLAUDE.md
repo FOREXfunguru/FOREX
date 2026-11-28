@@ -27,6 +27,7 @@ A Python library for working with forex price data from the OANDA v3 REST API. I
 | `src/forex/trading_journal/` | `TradeJournal`, `Trade`, and the `OpenTrade` strategy subclasses (`UnawareTrade`, `AwareTrade`, `BreakEvenTrade`, `TrackingTrade`, `TrackingAwareTrade`) |
 | `src/forex/params.py` | Dataclasses holding the tunable parameters for each component |
 | `utils.py` | Shared helpers: pip math, date parsing, timeframe conversion, YAML config loading |
+| `docs/` | user documentation: guides per component, configuration reference, development |
 | `tests/` | pytest suite that mirrors the package layout; `tests/data/` holds the fixtures and `tests/datadir.py` defines `DATA_DIR` |
 
 Everything lives in one installable package, `forex`, under `src/` and configured in `pyproject.toml`. Always import through it: `from forex.candle import CandleList`, `from forex.utils import ...`, `from forex.params import ...`, `from forex.trade_bot.trade_bot import TradeBot`. Never use bare `utils` or `params` imports.
@@ -80,6 +81,7 @@ The test suite runs offline. `tests/conftest.py` replaces `requests.get` for eve
 - Pip calculations depend on the pair (for example, JPY pairs). Use `forex.utils.calculate_pips`, `add_pips2price`, and `substract_pips2price` instead of doing the arithmetic inline.
 - Use type hints and docstrings on public functions and classes, matching the existing style.
 - Add or update tests under the matching `tests/` subdirectory whenever behaviour changes.
+- Update the matching page in `docs/` when public behaviour, parameters or defaults change. Examples in the docs show real output: rerun them if you change what they print.
 
 ## Public repo hygiene
 
