@@ -250,12 +250,13 @@ class TestUnawareTrade(TestOpenTrade):
             assert unaware_trade_object.outcome == self.trades_outcome[ix][0]
             assert unaware_trade_object.pips == self.trades_outcome[ix][1]
 
-    def test_run1(self):
+    def test_run1(self, monkeypatch):
         """Test run() with different timeframes and start of the trades.
         Just to check how well the method behaves, also this test will not
         used the pickled clists
         """
-        trade_management_params.numperiods = 5
+        # monkeypatch restores the shared parameter after the test
+        monkeypatch.setattr(trade_management_params, "numperiods", 5)
         trade_features_list = self.init_trades(mock_trades=trades_for_test_run)
         for ix in range(len(trade_features_list)):
             unaware_trade_object = UnawareTrade(
