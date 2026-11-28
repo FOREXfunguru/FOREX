@@ -5,7 +5,6 @@ import math
 import re
 from typing import Tuple, List
 
-import openpyxl
 from openpyxl import Workbook
 
 from forex.trading_journal.open_trade import UnawareTrade
@@ -34,8 +33,7 @@ class TradeJournal(object):
         # read-in the 'trading_journal' worksheet from a .xlsx file into a
         # pandas dataframe
         try:
-            xls_file = pd.ExcelFile(url)
-            df = xls_file.parse(worksheet, converters={
+            df = pd.read_excel(url, sheet_name=worksheet, converters={
                 "id": str,
                 "start": str,
                 "end": str,
@@ -148,10 +146,9 @@ class TradeJournal(object):
                 
         df = pd.DataFrame(data, columns=colnames)
 
-        writer = pd.ExcelWriter(self.url, engine='openpyxl', mode='a',
-                                if_sheet_exists='replace')
-        writer.workbook = openpyxl.load_workbook(self.url)
         tj_logger.info("Creating new worksheet with trades with name: {0}".
                        format(sheet_name))
-        df.to_excel(writer, sheet_name)
-        writer.close()
+        # mode='a' loads the existing workbook and keeps its other sheets
+        with pd.ExcelWriter(self.url, engine='openpyxl', mode='a',
+                            if_sheet_exists='replace') as writer:
+            df.to_excel(writer, sheet_name=sheet_name)

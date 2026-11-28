@@ -16,12 +16,15 @@ Install directly from GitHub:
 pip install git+https://github.com/FOREXfunguru/FOREX.git
 ```
 
-For development, clone the repo and install it in editable mode with the test extras:
+It needs Python 3.12 or newer.
+
+For development, clone the repo and use [uv](https://docs.astral.sh/uv/) to create an environment with the locked dependencies:
 
 ```bash
 git clone https://github.com/FOREXfunguru/FOREX.git
 cd FOREX
-pip install -e ".[test]"
+uv sync --extra test
+uv run pytest tests/forex
 ```
 
 Then import from the `forex` package, for example:

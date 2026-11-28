@@ -72,3 +72,4 @@ notebooks/*.png
 build/
 dist/
 *.egg-info/
+.venv/
