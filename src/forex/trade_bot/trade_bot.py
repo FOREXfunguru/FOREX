@@ -19,6 +19,9 @@ from forex.trade_bot.trade_bot_utils import adjust_SL_pips
 from dataclasses import dataclass
 from forex.utils import try_parsing_date, periodToDelta
 
+# Largest history, in candles, that one API request can return
+MAX_PERIOD_RANGE = 4899
+
 # create logger
 tb_logger = logging.getLogger(__name__)
 tb_logger.setLevel(logging.INFO)
@@ -57,8 +60,9 @@ class TradeBot(object):
         self.pair = pair
         self.timeframe = timeframe
         self.clist = clist
-        self.delta_period = periodToDelta(tradebot_params.period_range,
-                                          self.timeframe)
+        # OANDA returns at most 5000 candles per request
+        period_range = min(tradebot_params.period_range, MAX_PERIOD_RANGE)
+        self.delta_period = periodToDelta(period_range, self.timeframe)
         if self.timeframe == "D":
             self.delta = timedelta(hours=24)
         else:
@@ -81,8 +85,6 @@ class TradeBot(object):
         conn = Connect(
             instrument=self.pair,
             granularity=self.timeframe)
-        if tradebot_params.period_range > 4899:
-            tradebot_params.period_range = 4899
         initc_date = self.start-self.delta_period
 
         clO = conn.query(initc_date.isoformat(), self.end.isoformat())

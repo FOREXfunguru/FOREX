@@ -146,3 +146,31 @@ def test_init_rejects_clist_for_another_pair(clO_pickled):
         Trade(id="test", start="2017-12-10 22:00:00", pair="EUR_USD",
               timeframe="D", type="long", SR=0.74986, SL=0.74720,
               TP=0.76521, entry=0.75319, clist=clO_pickled)
+
+
+# Empty spreadsheet cells reach Trade as NaN, and must count as missing
+
+NaN = float("nan")
+
+
+def test_RR_calculated_when_missing(clO_pickled):
+    t = Trade(id="test", start="2017-12-10 22:00:00", pair="AUD_USD",
+              timeframe="D", type="long", SR=0.74986, SL=0.74720,
+              TP=0.76521, entry=0.75319, RR=NaN, clist=clO_pickled)
+    # prices are rounded to 4 decimals: (0.76521-0.7532)/(0.7532-0.7472)
+    assert t.RR == 2.0
+
+
+def test_TP_calculated_when_missing(clO_pickled):
+    t = Trade(id="test", start="2017-12-10 22:00:00", pair="AUD_USD",
+              timeframe="D", type="long", SR=0.74986, SL=0.74720,
+              TP=NaN, entry=0.75319, RR=1.5, clist=clO_pickled)
+    # 0.7532 + 1.5 * (0.7532-0.7472)
+    assert t.TP.price == 0.7622
+
+
+def test_TP_and_RR_both_missing_raises(clO_pickled):
+    with pytest.raises(ValueError, match="Neither the RR"):
+        Trade(id="test", start="2017-12-10 22:00:00", pair="AUD_USD",
+              timeframe="D", type="long", SR=0.74986, SL=0.74720,
+              TP=NaN, entry=0.75319, RR=NaN, clist=clO_pickled)
