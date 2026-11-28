@@ -85,13 +85,15 @@ def test_validate_datetime():
         conn.validate_datetime("2018-05-23T21")
 
 
+@pytest.mark.live
 def test_query_in_future():
-    """Query with a future datetime"""
+    """Query with a future datetime. Depends on today's date, so it runs
+    against the real API instead of saved responses."""
     timeframe = "D"
     now = datetime.now()
     aligned_start = process_start(dt=now, timeframe=timeframe).isoformat().split(".")[0]
 
-    conn = Connect(instrument=timeframe, granularity="AUD_USD")
+    conn = Connect(instrument="AUD_USD", granularity=timeframe)
     assert conn.query(aligned_start, count=1).candles == []
 
 
@@ -112,3 +114,87 @@ def test_fetch_candle(day, expected_datetime):
         assert candle.time == expected_datetime
     else:
         assert candle is None
+
+
+# Error handling. These replace requests.get, so they never use the network.
+
+import requests as real_requests
+
+import forex.api.oanda.connect as connect_module
+from forex.api.oanda.connect import OandaAuthError
+from forex.api.params import Params as apiparams
+from oanda_replay import FakeResponse
+
+
+@pytest.fixture
+def fake_get(monkeypatch):
+    """Replace requests.get with a function the test controls.
+
+    Set 'fake_get.responses' to a list of FakeResponse objects or exceptions;
+    each call takes the next one. Calls are recorded in 'fake_get.calls'.
+    """
+    class Fake:
+        responses = []
+        calls = []
+
+        def __call__(self, url, **kwargs):
+            self.calls.append(kwargs)
+            item = self.responses.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+    fake = Fake()
+    monkeypatch.setattr(connect_module.requests, "get", fake)
+    monkeypatch.setattr(apiparams, "retry_cooloff", 0)
+    return fake
+
+
+def ok(candles=()):
+    return FakeResponse("url", 200, {"candles": list(candles)})
+
+
+def test_query_without_token_raises(conn_o, monkeypatch):
+    monkeypatch.delenv("TOKEN", raising=False)
+    with pytest.raises(OandaAuthError, match="TOKEN environment variable"):
+        conn_o.query("2018-11-16T22:00:00", count=1)
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_query_rejected_token_raises(conn_o, fake_get, status):
+    fake_get.responses = [FakeResponse("url", status, {"errorMessage": "x"})]
+    with pytest.raises(OandaAuthError, match=f"HTTP {status}"):
+        conn_o.query("2018-11-16T22:00:00", count=1)
+
+
+def test_query_other_http_error_returns_empty(conn_o, fake_get):
+    fake_get.responses = [FakeResponse("url", 500, {"errorMessage": "x"})]
+    clO = conn_o.query("2018-11-16T22:00:00", count=1)
+    assert clO.candles == []
+
+
+def test_query_sends_timeout(conn_o, fake_get):
+    fake_get.responses = [ok()]
+    conn_o.query("2018-11-16T22:00:00", count=1)
+    assert fake_get.calls[0]["timeout"] == apiparams.timeout
+
+
+@pytest.mark.parametrize("error", [real_requests.exceptions.ConnectionError(),
+                                   real_requests.exceptions.Timeout()])
+def test_query_retries_then_succeeds(conn_o, fake_get, error):
+    fake_get.responses = [error, ok()]
+    assert conn_o.query("2018-11-16T22:00:00", count=1).candles == []
+    assert len(fake_get.calls) == 2
+
+
+def test_query_gives_up_after_max_tries(conn_o, fake_get):
+    fake_get.responses = [real_requests.exceptions.ConnectionError()
+                          for _ in range(apiparams.max_tries)]
+    with pytest.raises(real_requests.exceptions.ConnectionError):
+        conn_o.query("2018-11-16T22:00:00", count=1)
+    assert len(fake_get.calls) == apiparams.max_tries
+
+
+def test_query_needs_end_or_count(conn_o):
+    with pytest.raises(Exception, match="'end' or the 'count'"):
+        conn_o.query("2018-11-16T22:00:00")

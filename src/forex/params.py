@@ -128,7 +128,8 @@ class trade_management_params(trade_params):
             raise ValueError(f"Invalid strat: {self.strat}")
 
         if self.preceding_clist_strat not in ["wipe", "queue"]:
-            raise ValueError(f"Invalid preceding_clist_strat: {self.strat}")
+            raise ValueError(
+                f"Invalid preceding_clist_strat: {self.preceding_clist_strat}")
 
 
 @dataclass

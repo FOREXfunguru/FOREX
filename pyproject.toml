@@ -35,3 +35,6 @@ where = ["src"]
 # "tests" makes the `datadir` helper importable from any test directory.
 pythonpath = ["src", "tests"]
 testpaths = ["tests"]
+markers = [
+    "live: calls the real OANDA API; skipped unless TOKEN is set",
+]

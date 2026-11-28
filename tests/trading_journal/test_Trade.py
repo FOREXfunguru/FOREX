@@ -138,3 +138,11 @@ def test_is_entry_onrsi(start, type, SR, SL, TP, entry, entry_onrsi,
     newclist.calc_rsi()
     t.clist = newclist
     assert entry_onrsi == t.is_entry_onrsi()
+
+
+def test_init_rejects_clist_for_another_pair(clO_pickled):
+    """clO_pickled holds AUD_USD daily candles"""
+    with pytest.raises(ValueError, match="Incompatible clist"):
+        Trade(id="test", start="2017-12-10 22:00:00", pair="EUR_USD",
+              timeframe="D", type="long", SR=0.74986, SL=0.74720,
+              TP=0.76521, entry=0.75319, clist=clO_pickled)

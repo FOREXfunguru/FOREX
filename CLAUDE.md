@@ -55,12 +55,14 @@ Run tests from the directories that CI uses. Some conftest fixtures are scoped p
 
 Run a single test with `uv run pytest tests/forex/candle/test_CandleList.py::test_name -v`.
 
-### Tests that need the live API
+### OANDA API calls in tests
 
-`api/oanda/connect.py` reads an OANDA API token from the `TOKEN` environment variable. Tests that build `Connect` objects or call `init_clist` make real HTTP calls, so they fail without a valid token. In CI the token comes from a repository secret.
+The test suite runs offline. `tests/conftest.py` replaces `requests.get` for every test and answers OANDA calls from responses saved in `tests/data/oanda_responses.json.gz`. The helper behind it is `tests/oanda_replay.py`. No token is needed and nothing goes over the network. A test that makes a request with no saved response fails with a message naming the request.
 
+- **Recording:** a new or changed test that needs API data has to be run once against the real API, with `OANDA_RECORD=1 TOKEN=<token> uv run pytest <tests>`. This adds the missing responses to the file, and you commit the updated file. Only the instrument, query parameters, status and body are saved, never headers or the token.
+- **Live tests:** tests whose result depends on the real API or on today's date get `@pytest.mark.live`. They call the real API and are skipped when `TOKEN` is unset. CI runs them in a separate `live` job; the main job gets no token.
+- **Auth errors:** `Connect.query` raises `OandaAuthError` when `TOKEN` is unset or rejected (HTTP 401/403). Don't swallow it with broad `except` blocks.
 - **Never hard-code, log, print, or commit an API token.** This repository is public.
-- If you have no token, run the tests that use pickled fixtures only, and say which tests you could not run.
 
 ## Test fixtures
 

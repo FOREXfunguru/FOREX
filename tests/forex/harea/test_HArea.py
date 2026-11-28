@@ -26,3 +26,9 @@ def test_get_cross_time(clO_pickled, clist_ix, price, dt):
                                        granularity='H8')
 
     assert cross_time == dt
+
+
+@pytest.mark.parametrize("instrument", ["AUDUSD", "AUD_USD_EUR"])
+def test_init_rejects_invalid_instrument(instrument):
+    with pytest.raises(ValueError, match="Invalid instrument"):
+        HArea(price=0.7, instrument=instrument, granularity="D", pips=30)
