@@ -2,13 +2,13 @@ name: Python FOREX library tests
 on: [push]
 jobs:
   build:
+    # Runs offline: OANDA responses are replayed from tests/data, so no
+    # token is given to this job.
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         python-version: ['3.12', '3.14']
-    env:
-      TOKEN: ${{ secrets.OANDA_TOKEN }}
     steps:
       - uses: actions/checkout@v7
       - name: Set up uv and Python ${{ matrix.python-version }}
@@ -34,7 +34,28 @@ jobs:
         run: |
           cd tests
           uv run --locked pytest -s -v trading_journal/
-      - name: Test utils with pytest
+      - name: Test utils and params with pytest
         run: |
           cd tests
-          uv run --locked pytest -s -v test_utils.py
+          uv run --locked pytest -s -v test_utils.py test_params.py
+
+  live:
+    # Checks the real OANDA API. Skipped when the OANDA_TOKEN secret is not
+    # available, e.g. in forks.
+    runs-on: ubuntu-latest
+    env:
+      TOKEN: ${{ secrets.OANDA_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+        if: env.TOKEN != ''
+      - name: Set up uv and Python
+        if: env.TOKEN != ''
+        uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: '3.14'
+          enable-cache: true
+      - name: Run the live API tests
+        if: env.TOKEN != ''
+        run: |
+          uv sync --locked --extra test
+          uv run --locked pytest -v -m live

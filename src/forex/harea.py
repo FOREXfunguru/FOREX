@@ -1,5 +1,4 @@
 import logging
-import sys
 
 from datetime import timedelta, datetime
 from forex.api.oanda.connect import Connect
@@ -39,8 +38,9 @@ class HArea(object):
         try:
             (first, second) = instrument.split("_")
         except ValueError:
-            logging.exception(f"Incorrect '_' split for instrument:{instrument}")
-            sys.exit(1)
+            raise ValueError(
+                f"Invalid instrument '{instrument}': expected two currencies "
+                "joined by '_', e.g. 'AUD_USD'") from None
         self.instrument = instrument
         round_number = None
         divisor = None

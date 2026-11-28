@@ -22,6 +22,10 @@ o_logger = logging.getLogger(__name__)
 o_logger.setLevel(logging.INFO)
 
 
+class OandaAuthError(Exception):
+    """The OANDA API token is missing or was rejected."""
+
+
 class Connect(object):
     """Class representing a connection to the Oanda's REST API.
 
@@ -67,22 +71,27 @@ class Connect(object):
             raise Exception("No valid number of candles in CandleList")
         return
 
-    def retry(cooloff: int = 5, exc_type=None):
-        """Decorator for retrying connection and prevent TimeOut errors"""
-        if not exc_type:
-            exc_type = [requests.exceptions.ConnectionError]
+    def retry(exc_types=(requests.exceptions.ConnectionError,
+                         requests.exceptions.Timeout)):
+        """Decorator that retries a request after a network error or timeout.
 
+        It tries 'apiparams.max_tries' times in total, waiting
+        'apiparams.retry_cooloff' seconds between tries, then re-raises the
+        last error. Other exceptions are raised straight away.
+        """
         def real_decorator(function):
             def wrapper(*args, **kwargs):
-                while True:
+                for attempt in range(1, apiparams.max_tries + 1):
                     try:
                         return function(*args, **kwargs)
-                    except Exception as e:
-                        if e.__class__ in exc_type:
-                            print("failed (?)")
-                            time.sleep(cooloff)
-                        else:
-                            raise e
+                    except exc_types as e:
+                        if attempt == apiparams.max_tries:
+                            raise
+                        o_logger.warning(
+                            f"Request failed ({e!r}), attempt {attempt} of "
+                            f"{apiparams.max_tries}. Retrying in "
+                            f"{apiparams.retry_cooloff}s")
+                        time.sleep(apiparams.retry_cooloff)
 
             return wrapper
 
@@ -142,15 +151,25 @@ class Connect(object):
 
         params["granularity"] = self.granularity
         params["from"] = start
+        token = os.environ.get("TOKEN")
+        if not token:
+            raise OandaAuthError(
+                "The TOKEN environment variable is not set. It must hold an "
+                "OANDA API token.")
         try:
             resp = requests.get(
                 url=f"{apiparams.url}/{self.instrument}/candles",
                 params=params,
                 headers={
                     "content-type": f"{apiparams.content_type}",
-                    "Authorization": f"Bearer {os.environ.get('TOKEN')}",
+                    "Authorization": f"Bearer {token}",
                 },
+                timeout=apiparams.timeout,
             )
+            if resp.status_code in (401, 403):
+                raise OandaAuthError(
+                    f"OANDA rejected the API token in TOKEN "
+                    f"(HTTP {resp.status_code}).")
             if resp.status_code != 200:
                 raise ConnectionError(resp.status_code)
             else:

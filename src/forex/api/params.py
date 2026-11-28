@@ -12,3 +12,9 @@ class Params:
     )
     # the market is open. Default=False
     content_type: str = "application/json"
+    # Seconds to wait for the API before giving up on a request
+    timeout: int = 30
+    # Times to try a request that fails with a network error or timeout
+    max_tries: int = 5
+    # Seconds to wait between tries
+    retry_cooloff: int = 5

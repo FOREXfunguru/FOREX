@@ -2,7 +2,7 @@ from __future__ import division
 import logging
 
 from forex.trading_journal.constants import ALLOWED_ATTRBS
-from forex.api.oanda.connect import Connect
+from forex.api.oanda.connect import Connect, OandaAuthError
 from datetime import datetime
 from forex.harea import HArea
 from forex.pivot import PivotList
@@ -94,7 +94,10 @@ class Trade:
                 self.clist.instrument != self.pair
                 or self.clist.granularity != self.timeframe
             ):
-                raise ("Incompatible clist attributes")
+                raise ValueError(
+                    f"Incompatible clist: it is for {self.clist.instrument} "
+                    f"{self.clist.granularity} but the trade is for "
+                    f"{self.pair} {self.timeframe}")
 
     def initialise(self, expires: int = 2, connect=True) -> None:
         """Progress the trade and check if taken.
@@ -134,7 +137,9 @@ class Trade:
                             candle=cl, granularity=trade_params.granularity
                         )
                         self.entry_time = entry_time.isoformat()
-                    except BaseException:
+                    except OandaAuthError:
+                        raise
+                    except Exception:
                         self.entry_time = cl.time.isoformat()
                 else:
                     self.entry_time = cl.time.isoformat()
