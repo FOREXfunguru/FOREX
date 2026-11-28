@@ -1,8 +1,0 @@
-flatdict==4.0.1
-matplotlib==3.4.3
-openpyxl==3.0.9
-pandas==1.3.3
-pytest-mock==3.14.0
-PyYAML==6.0.2
-requests==2.26.0
-ZigZag==0.1.3

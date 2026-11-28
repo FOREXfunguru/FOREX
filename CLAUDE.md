@@ -19,7 +19,8 @@ A Python library for working with forex price data from the OANDA v3 REST API. I
 | `src/forex/api/params.py` | API settings (base URL, alignment timezone, and similar) |
 | `src/forex/candle.py` | `Candle` and `CandleList` (RSI, plotting, pickling) |
 | `src/forex/candlelist_utils.py` | `calc_SR`, `calc_atr`, `calc_diff` |
-| `src/forex/pivot.py` | `Pivot`, `PivotList` (ZigZag-based pivot detection, merging) |
+| `src/forex/pivot.py` | `Pivot`, `PivotList` (pivot detection, merging) |
+| `src/forex/zigzag.py` | `peak_valley_pivots`, `pivots_to_modes`: plain-Python replacement for the ZigZag package, used by `pivot.py` |
 | `src/forex/segment.py` | `Segment`, `SegmentList` |
 | `src/forex/harea.py` | `HArea`, `HAreaList` (horizontal support/resistance areas) |
 | `src/forex/trade_bot/` | `TradeBot` and helpers for stop-loss adjustment and trade prep |
@@ -32,27 +33,27 @@ Everything lives in one installable package, `forex`, under `src/` and configure
 
 ## Setup
 
-CI runs on Python 3.9.
+The package needs Python 3.12 or newer. CI tests 3.12 and 3.14, and `.python-version` makes uv default to 3.14. Dependencies are declared in `pyproject.toml` and locked in `uv.lock`.
 
 ```bash
-pip install -e ".[test]"
+uv sync --extra test
 ```
 
-CI installs the pinned versions from `requirements.txt` and then installs the package with `pip install --no-deps -e .`. `PYTHONPATH` is not needed. pytest adds `src/` and `tests/` to the path itself (see `[tool.pytest.ini_options]` in `pyproject.toml`).
+After changing dependencies in `pyproject.toml`, run `uv lock` and commit `uv.lock`, because CI installs with `--locked`. `PYTHONPATH` is not needed. pytest adds `src/` and `tests/` to the path itself (see `[tool.pytest.ini_options]` in `pyproject.toml`).
 
 ## Running tests
 
 Run tests from the directories that CI uses. Some conftest fixtures are scoped per directory.
 
 ```bash
-(cd tests/forex && pytest -v)
-(cd tests/api && pytest -v)
-(cd tests && pytest -v trade_bot/)
-(cd tests && pytest -v trading_journal/)
-(cd tests && pytest -v test_utils.py)
+(cd tests/forex && uv run pytest -v)
+(cd tests/api && uv run pytest -v)
+(cd tests && uv run pytest -v trade_bot/)
+(cd tests && uv run pytest -v trading_journal/)
+(cd tests && uv run pytest -v test_utils.py)
 ```
 
-Run a single test with `pytest tests/forex/candle/test_CandleList.py::test_name -v`.
+Run a single test with `uv run pytest tests/forex/candle/test_CandleList.py::test_name -v`.
 
 ### Tests that need the live API
 

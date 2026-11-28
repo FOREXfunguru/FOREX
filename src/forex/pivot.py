@@ -6,7 +6,7 @@ import numpy as np
 from forex.utils import periodToDelta, substract_pips2price, add_pips2price
 from forex.params import gparams, pivots_params
 from forex.segment import SegmentList, Segment
-from zigzag import peak_valley_pivots, pivots_to_modes
+from forex.zigzag import peak_valley_pivots, pivots_to_modes
 from statistics import mean
 
 # create logger

@@ -3,38 +3,38 @@ on: [push]
 jobs:
   build:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.12', '3.14']
+    env:
+      TOKEN: ${{ secrets.OANDA_TOKEN }}
     steps:
-      - uses: actions/checkout@v3
-      - name: Set up Python 3.9
-        uses: actions/setup-python@v4
+      - uses: actions/checkout@v7
+      - name: Set up uv and Python ${{ matrix.python-version }}
+        uses: astral-sh/setup-uv@v10.4.0
         with:
-          # Semantic version range syntax or exact version of a Python version
-          python-version: '3.9'
-          # Optional - x64 or x86 architecture, defaults to x64
-          architecture: 'x64'
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install --no-deps -e .
-          pip install pytest
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+      - name: Install the package and locked dependencies
+        run: uv sync --locked --extra test
       - name: Test forex library with pytest
         run: |
-          export TOKEN=${{ secrets.OANDA_TOKEN  }}
           cd tests/forex/
-          pytest -s -v
+          uv run --locked pytest -s -v
       - name: Test api library with pytest
         run: |
-          export TOKEN=${{ secrets.OANDA_TOKEN  }}
           cd tests/api/
-          pytest -s -v
+          uv run --locked pytest -s -v
       - name: Test trade_bot library with pytest
         run: |
-          export TOKEN=${{ secrets.OANDA_TOKEN  }}
           cd tests
-          pytest -s -v trade_bot/
+          uv run --locked pytest -s -v trade_bot/
       - name: Test trading_journal library with pytest
         run: |
-          export TOKEN=${{ secrets.OANDA_TOKEN  }}
           cd tests
-          pytest -s -v trading_journal/
+          uv run --locked pytest -s -v trading_journal/
+      - name: Test utils with pytest
+        run: |
+          cd tests
+          uv run --locked pytest -s -v test_utils.py
