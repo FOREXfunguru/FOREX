@@ -2,8 +2,8 @@ import logging
 import sys
 
 from datetime import timedelta, datetime
-from api.oanda.connect import Connect
-from params import gparams
+from forex.api.oanda.connect import Connect
+from forex.params import gparams
 from forex.candle import Candle
 
 import matplotlib.pyplot as plt

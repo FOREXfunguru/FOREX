@@ -1,7 +1,7 @@
 import pytest
 
 from forex.candle import Candle
-from trading_journal.trade_utils import (
+from forex.trading_journal.trade_utils import (
     get_closest_hour,
     process_start,
     adjust_SL,

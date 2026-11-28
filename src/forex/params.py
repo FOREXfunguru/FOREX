@@ -1,12 +1,11 @@
 from dataclasses import dataclass
-from utils import DATA_DIR
 
 
 @dataclass
 class gparams:
     """General paramaters"""
-    # Folder to store all output files
-    outdir: str = f"{DATA_DIR}/out/"
+    # Folder to store all output files (relative to the working directory)
+    outdir: str = "out/"
     # Increase verbosity
     debug: bool = True
     # candle's body percentage below which the candle will be considered

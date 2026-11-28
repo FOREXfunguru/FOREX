@@ -1,4 +1,4 @@
-from utils import calculate_pips
+from forex.utils import calculate_pips
 import matplotlib
 import datetime
 import pickle

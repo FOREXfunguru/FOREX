@@ -3,7 +3,7 @@ import pytest
 from forex.candle import CandleList
 from forex.segment import Segment, SegmentList
 from forex.pivot import PivotList
-from utils import DATA_DIR
+from datadir import DATA_DIR
 
 
 @pytest.fixture

@@ -2,8 +2,8 @@ import pytest
 import logging
 
 from datetime import datetime
-from api.oanda.connect import Connect
-from trading_journal.trade_utils import process_start
+from forex.api.oanda.connect import Connect
+from forex.trading_journal.trade_utils import process_start
 
 
 @pytest.fixture

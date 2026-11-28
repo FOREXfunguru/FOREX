@@ -1,6 +1,6 @@
-from params import tradebot_params, clist_params, pivots_params
+from forex.params import tradebot_params, clist_params, pivots_params
 from forex.harea import HArea, HAreaList
-from utils import add_pips2price, substract_pips2price, calculate_pips
+from forex.utils import add_pips2price, substract_pips2price, calculate_pips
 
 import logging
 import pandas as pd

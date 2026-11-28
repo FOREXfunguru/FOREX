@@ -3,10 +3,11 @@ import os
 import pytest
 import glob
 
-from params import tradebot_params, pivots_params
-from trade_bot.trade_bot import TradeBot
+from forex.params import tradebot_params, pivots_params
+from forex.trade_bot.trade_bot import TradeBot
 from forex.candle import CandleList
-from utils import DATA_DIR, load_config_yaml_file
+from datadir import DATA_DIR
+from forex.utils import load_config_yaml_file
 
 # create logger
 tb_logger = logging.getLogger(__name__)

@@ -4,20 +4,20 @@ import re
 
 from datetime import datetime, timedelta
 from typing import List
-from api.oanda.connect import Connect
+from forex.api.oanda.connect import Connect
 from forex.candle import CandleList, Candle
 from forex.harea import HAreaList
-from params import gparams, tradebot_params, pivots_params
+from forex.params import gparams, tradebot_params, pivots_params
 from forex.pivot import PivotList
 from forex.candlelist_utils import calc_SR
-from trading_journal.trade import Trade
-from trade_bot.trade_bot_utils import (adjust_SL_candles,
+from forex.trading_journal.trade import Trade
+from forex.trade_bot.trade_bot_utils import (adjust_SL_candles,
                                        adjust_SL_nextSR,
                                        get_trade_type,
                                        prepare_trade)
-from trade_bot.trade_bot_utils import adjust_SL_pips
+from forex.trade_bot.trade_bot_utils import adjust_SL_pips
 from dataclasses import dataclass
-from utils import try_parsing_date, periodToDelta
+from forex.utils import try_parsing_date, periodToDelta
 
 # create logger
 tb_logger = logging.getLogger(__name__)

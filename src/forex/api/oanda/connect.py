@@ -14,7 +14,7 @@ import flatdict
 import argparse
 from datetime import timedelta
 
-from api.params import Params as apiparams
+from forex.api.params import Params as apiparams
 from typing import Dict, List
 from forex.candle import CandleList
 

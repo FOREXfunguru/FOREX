@@ -1,4 +1,4 @@
-from params import pivots_params
+from forex.params import pivots_params
 from forex.pivot import PivotList
 
 import pytest

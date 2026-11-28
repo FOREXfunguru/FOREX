@@ -8,8 +8,8 @@ from typing import Tuple, List
 import openpyxl
 from openpyxl import Workbook
 
-from trading_journal.open_trade import UnawareTrade
-from params import tjournal_params
+from forex.trading_journal.open_trade import UnawareTrade
+from forex.params import tjournal_params
 
 
 tj_logger = logging.getLogger(__name__)
@@ -46,7 +46,7 @@ class TradeJournal(object):
                 raise Exception(f"No trades fetched for url:{self.url} and "
                                 "worksheet:{self.worksheet}")
             # replace n.a. string by NaN
-            df = df.replace("n.a.", np.NaN)
+            df = df.replace("n.a.", np.nan)
             # remove trailing whitespaces from col names
             df.columns = df.columns.str.rstrip()
             self.df = df

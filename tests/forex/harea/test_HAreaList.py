@@ -5,7 +5,7 @@ import numpy as np
 from forex.harea import HAreaList
 from forex.harea import HArea
 from forex.candle import Candle
-from utils import DATA_DIR
+from datadir import DATA_DIR
 
 
 @pytest.fixture

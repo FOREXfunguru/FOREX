@@ -1,7 +1,7 @@
 import pytest
 
 from forex.candle import CandleList
-from utils import DATA_DIR
+from datadir import DATA_DIR
 
 @pytest.fixture
 def clO_pickled():

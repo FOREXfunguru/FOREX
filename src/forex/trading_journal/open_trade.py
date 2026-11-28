@@ -3,25 +3,25 @@ import math
 
 from datetime import datetime, timedelta
 
-from trading_journal.trade import Trade
-from api.oanda.connect import Connect
+from forex.trading_journal.trade import Trade
+from forex.api.oanda.connect import Connect
 from forex.harea import HArea
 from forex.candle import Candle
-from utils import (
+from forex.utils import (
     periodToDelta,
     calculate_profit,
     add_pips2price,
     substract_pips2price,
     is_even_hour,
     is_week_day)
-from trading_journal.trade_utils import (
+from forex.trading_journal.trade_utils import (
     gen_datelist,
     check_candle_overlap,
     process_start,
     adjust_SL,
     check_timeframes_fractions,
 )
-from params import trade_management_params
+from forex.params import trade_management_params
 
 t_logger = logging.getLogger(__name__)
 t_logger.setLevel(logging.INFO)

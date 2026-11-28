@@ -1,8 +1,8 @@
 from forex.segment import SegmentList, Segment
 from forex.candle import CandleList
-from utils import DATA_DIR
+from datadir import DATA_DIR
 from forex.pivot import PivotList
-from api.oanda.connect import Connect
+from forex.api.oanda.connect import Connect
 
 # pickle CandleList Daily
 conn = Connect(
