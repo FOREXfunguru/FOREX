@@ -12,8 +12,7 @@ from forex.utils import (
     calculate_profit,
     add_pips2price,
     substract_pips2price,
-    is_even_hour,
-    is_week_day)
+    is_even_hour)
 from forex.trading_journal.trade_utils import (
     gen_datelist,
     check_candle_overlap,
@@ -140,9 +139,13 @@ class OpenTrade(Trade):
 
     def fetch_candle(self, d: datetime) -> Candle:
         """Fetch a Candle object given a datetime"""
-        cl = None
         cl = self.clist[d]
-        if not is_week_day(d):
+        if cl is not None:
+            # candles are dated by their open, so Monday's session is dated
+            # Sunday evening: never drop a candle that exists
+            return cl
+        if d.weekday() == 5:
+            # the market is closed all Saturday: don't ask the API
             return None
         if cl is None:
             if self.connect is True:

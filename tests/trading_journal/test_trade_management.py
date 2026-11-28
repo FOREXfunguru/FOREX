@@ -140,3 +140,29 @@ def test_run_stops_at_today(monkeypatch, clO_pickled, clOH8_2019_pickled):
     assert trade.outcome == "future"
     assert trade.pips == "n.a."
     assert trade.end == "n.a."
+
+
+def test_fetch_candle_returns_sunday_candles(clO_pickled):
+    """OANDA dates daily candles by their open: Monday's session opens on
+    Sunday evening UTC, so 1 in 5 daily candles is dated Sunday"""
+    trade = OpenTrade(start="2019-04-17 22:00:00", pair="AUD_USD",
+                      timeframe="D", type="short", SR=0.71600, entry=0.71433,
+                      SL=0.72187, RR=1.5, clist=clO_pickled, connect=False)
+    sunday = datetime.datetime(2019, 4, 21, 21)
+    assert sunday.weekday() == 6
+    candle = trade.fetch_candle(sunday)
+    assert candle is not None and candle.time == sunday
+
+
+def test_fetch_candle_saturday_without_candle_skips_api(monkeypatch,
+                                                         clO_pickled):
+    import forex.trading_journal.open_trade as module
+
+    def no_api(*args, **kwargs):
+        raise AssertionError("the API must not be called for a Saturday")
+
+    monkeypatch.setattr(module.Connect, "fetch_candle", no_api)
+    trade = OpenTrade(start="2019-04-17 22:00:00", pair="AUD_USD",
+                      timeframe="D", type="short", SR=0.71600, entry=0.71433,
+                      SL=0.72187, RR=1.5, clist=clO_pickled, connect=True)
+    assert trade.fetch_candle(datetime.datetime(2019, 4, 20, 21)) is None

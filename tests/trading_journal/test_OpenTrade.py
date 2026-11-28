@@ -159,9 +159,9 @@ class TestAwareTrade(TestOpenTrade):
     # trades outcome for run() function
     trades_outcome = [
         ("success", 114.0),  # outcome , pips
-        ("failure", 18.0),
+        ("failure", 6.0),  # Monday session now included
         ("failure", -141.0),
-        ("failure", 26),
+        ("failure", 67.0),  # Monday session now included
     ]
 
     @pytest.mark.parametrize(
@@ -203,14 +203,14 @@ class TestUnawareTrade(TestOpenTrade):
     # trades outcome for test_run() function
     trades_outcome = [
          ("success", 114.0),  # outcome , pips
-         ("failure", 18),
+         ("failure", 6.0),  # Monday session now included
          ("failure", -24.0),
          ("failure", -40.0),
     ]
 
     # trades outcome for test_run1() function
     trades_outcome1 = [
-         ("n.a.", -15.6),  # outcome , pips
+         ("n.a.", -12.3),  # outcome , pips; starts on a Sunday-dated candle
          ("n.a.", -15.6),
          ("n.a.", 39)
     ]
@@ -275,7 +275,7 @@ class TestTrackingTrade(TestOpenTrade):
     # trades outcome for run() function
     trades_outcome = [
         ("success", 114.0, datetime.datetime(2019, 4, 23, 21, 0)),  # outcome , pips, end datetime
-        ("failure", 9.0, datetime.datetime(2019, 5, 28, 21, 0)),
+        ("failure", -17.0, datetime.datetime(2019, 5, 20, 21, 0)),  # Monday session now included
         ("failure", -24.0, datetime.datetime(2019, 7, 22, 21, 0)),
         ("failure", -40.0, datetime.datetime(2019, 8, 27, 21, 0)),
     ]
