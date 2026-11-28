@@ -2,6 +2,7 @@ import logging
 import os
 import pytest
 import glob
+import datetime
 
 from forex.params import tradebot_params, pivots_params
 from forex.trade_bot.trade_bot import TradeBot
@@ -174,3 +175,34 @@ def test_prepare_trades_pips(clO_pickled,
         clist=clO_pickled)
     tl = tb.prepare_trades(pretrades=scan_pickled)
     assert len(tl) == 5 or len(tl) == 4
+
+
+def test_hourly_timeframe(clOH8_2019_pickled):
+    tb = TradeBot(pair="AUD_USD", timeframe="H8",
+                  start="2019-03-01 21:00:00", end="2019-03-08 21:00:00",
+                  clist=clOH8_2019_pickled)
+    assert tb.delta == datetime.timedelta(hours=8)
+    assert tb.delta_period == datetime.timedelta(
+        hours=8 * tradebot_params.period_range)
+
+
+def test_init_clist_stays_within_api_limit(monkeypatch, clO_pickled):
+    """OANDA returns at most 5000 candles, so the history is capped at 4899"""
+    import forex.trade_bot.trade_bot as trade_bot_module
+
+    queried = {}
+
+    def fake_query(self, start, end=None, count=None):
+        queried["start"] = start
+        return clO_pickled
+
+    monkeypatch.setattr(tradebot_params, "period_range", 6000)
+    monkeypatch.setattr(trade_bot_module.Connect, "query", fake_query)
+    tb = TradeBot(pair="AUD_USD", timeframe="D",
+                  start="2019-01-01 22:00:00", end="2019-02-01 22:00:00")
+
+    start = datetime.datetime.fromisoformat(queried["start"])
+    assert tb.start - start == datetime.timedelta(days=4899)
+    assert tb.delta_period == datetime.timedelta(days=4899)
+    # the shared parameters are left unchanged
+    assert tradebot_params.period_range == 6000

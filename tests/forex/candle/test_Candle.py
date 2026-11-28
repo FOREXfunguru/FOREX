@@ -66,3 +66,29 @@ def test_middle_point(CandleFactory, middle_pts):
     """Test for the middle_point function"""
     for ix in range(len(CandleFactory)):
         assert CandleFactory[ix].middle_point() == middle_pts[ix]
+
+
+def test_candles_are_equal_when_times_match():
+    a = Candle(time="2019-06-03T21:00:00", o=1, h=2, c=1.5, l=0.5)
+    b = Candle(time="2019-06-03T21:00:00", o=9, h=9, c=9, l=9)
+    c = Candle(time="2019-06-04T21:00:00", o=1, h=2, c=1.5, l=0.5)
+    assert a == b
+    assert a != c
+    assert a != "2019-06-03T21:00:00"
+    assert len({a, b, c}) == 2
+
+
+@pytest.mark.parametrize("o,c,ic_perc,expected", [
+    (1.0000, 1.0001, 20, True),    # body is 1% of the range
+    (1.0000, 1.0050, 20, False),   # body is 50% of the range
+])
+def test_indecision_c(o, c, ic_perc, expected):
+    candle = Candle(time="2019-06-03T21:00:00", o=o, h=1.0060, c=c, l=0.9960)
+    assert candle.indecision_c(ic_perc=ic_perc) is expected
+
+
+def test_height_and_middle_point():
+    candle = Candle(time="2019-06-03T21:00:00", o=0.70504, h=0.70546,
+                    c=0.69854, l=0.69819)
+    assert candle.height(pair="AUD_USD") == pytest.approx(72.7)
+    assert candle.middle_point() == pytest.approx(0.70182)

@@ -1,3 +1,4 @@
+import pytest
 '''
 @date: 22/11/2020
 @author: Ernesto Lowy
@@ -168,3 +169,37 @@ def test_add_two_clists(clO, clO1):
 
     newClO = clO + clO1
     assert len(newClO.candles) == 4
+
+
+def _clist_with_rsi(closes, rsis):
+    """CandleList with the given closes (which decide its type) and RSIs"""
+    start = datetime.datetime(2019, 1, 1, 22)
+    data = [{"time": start + datetime.timedelta(days=i), "o": c, "h": c,
+             "l": c, "c": c} for i, c in enumerate(closes)]
+    clist = CandleList(instrument="AUD_USD", granularity="D", data=data)
+    for candle, rsi in zip(clist.candles, rsis):
+        candle.rsi = rsi
+    return clist
+
+
+@pytest.mark.parametrize("closes,rsis,expected", [
+    # long list (close rises): counts visits below 30
+    ([0.70, 0.71, 0.72, 0.73, 0.74, 0.75, 0.76, 0.77],
+     [50, 25, 20, 40, 28, 29, 27, 35],
+     {"number": 2, "lengths": [2, 3]}),
+    # a visit still open at the end of the list is counted too
+    ([0.70, 0.71, 0.72, 0.73], [40, 25, 35, 20],
+     {"number": 2, "lengths": [1, 1]}),
+    # short list (close falls): counts visits above 70
+    ([0.77, 0.76, 0.75, 0.74, 0.73], [50, 75, 80, 60, 72],
+     {"number": 2, "lengths": [2, 1]}),
+])
+def test_rsibounces_by_type(closes, rsis, expected):
+    clist = _clist_with_rsi(closes, rsis)
+    assert clist.calc_rsi_bounces() == expected
+
+
+def test_rsibounces_needs_rsi():
+    clist = _clist_with_rsi([0.70, 0.71], [None, None])
+    with pytest.raises(Exception, match="run calc_rsi first"):
+        clist.calc_rsi_bounces()

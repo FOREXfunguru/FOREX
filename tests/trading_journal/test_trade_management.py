@@ -1,0 +1,142 @@
+"""Tests for how open trades move their stop-loss and how a run ends."""
+import datetime
+
+import pytest
+
+import forex.trading_journal.open_trade as open_trade_module
+from forex.candle import Candle
+from forex.params import trade_management_params
+from forex.trading_journal.open_trade import OpenTrade, UnawareTrade
+
+
+def make_candles(lows_highs):
+    """H8 candles with the given (low, high); the middle point follows them"""
+    start = datetime.datetime(2019, 4, 18, 5)
+    return [Candle(time=(start + datetime.timedelta(hours=8 * i)).isoformat(),
+                   o=low, h=high, c=high, l=low)
+            for i, (low, high) in enumerate(lows_highs)]
+
+
+@pytest.fixture
+def make_trade(monkeypatch):
+    """Build an OpenTrade whose trade-management candles the test sets"""
+    # keep 'preceding_candles' as the test sets them
+    monkeypatch.setattr(OpenTrade, "append_trademanagement_candles",
+                        lambda self, d, fraction: None)
+
+    def make(type, entry, SL, TP, candles):
+        trade = OpenTrade(start="2019-04-17 22:00:00", pair="AUD_USD",
+                          timeframe="D", type=type, SR=entry, entry=entry,
+                          SL=SL, TP=TP, init_clist=False)
+        trade.preceding_candles = make_candles(candles)
+        return trade
+    return make
+
+
+D = datetime.datetime(2019, 4, 19, 21)
+
+# candles falling against a long trade, all lows above the current SL
+FALLING = [(0.6960, 0.6990), (0.6950, 0.6980), (0.6940, 0.6970)]
+# candles rising against a short trade, all highs below the current SL
+RISING = [(0.7010, 0.7040), (0.7020, 0.7050), (0.7030, 0.7060)]
+
+
+def test_long_SL_tightens_when_candles_go_against(make_trade):
+    trade = make_trade("long", entry=0.7000, SL=0.6900, TP=0.7200,
+                       candles=FALLING)
+    trade.process_trademanagement(d=D, fraction=3)
+    # 10 pips below the lowest low
+    assert trade.SL.price == pytest.approx(0.6930)
+
+
+def test_short_SL_tightens_when_candles_go_against(make_trade):
+    trade = make_trade("short", entry=0.7000, SL=0.7100, TP=0.6800,
+                       candles=RISING)
+    trade.process_trademanagement(d=D, fraction=3)
+    # 10 pips above the highest high
+    assert trade.SL.price == pytest.approx(0.7070)
+
+
+def test_SL_kept_when_candles_go_with_the_trade(make_trade):
+    trade = make_trade("long", entry=0.7000, SL=0.6900, TP=0.7200,
+                       candles=RISING)
+    trade.process_trademanagement(d=D, fraction=3)
+    assert trade.SL.price == 0.6900
+
+
+def test_SL_moves_regardless_of_direction_without_check(make_trade):
+    """TrackingTrade calls process_trademanagement with check_against=False"""
+    trade = make_trade("long", entry=0.7050, SL=0.6900, TP=0.7200,
+                       candles=RISING)
+    trade.process_trademanagement(d=D, fraction=3, check_against=False)
+    assert trade.SL.price == pytest.approx(0.7000)
+
+
+def test_SL_never_loosens(make_trade):
+    # the proposed SL (10 pips under 0.6850) is further away than the current
+    trade = make_trade("long", entry=0.7000, SL=0.6900, TP=0.7200,
+                       candles=[(0.6870, 0.6990), (0.6860, 0.6980),
+                                (0.6850, 0.6970)])
+    trade.process_trademanagement(d=D, fraction=3)
+    assert trade.SL.price == 0.6900
+
+
+def test_SL_not_reviewed_before_enough_candles(make_trade):
+    trade = make_trade("long", entry=0.7000, SL=0.6900, TP=0.7200,
+                       candles=FALLING[:2])
+    trade.process_trademanagement(d=D, fraction=3)
+    assert trade.SL.price == 0.6900
+    assert len(trade.preceding_candles) == 2
+
+
+@pytest.mark.parametrize("strategy,remaining", [("wipe", 0), ("queue", 2)])
+def test_preceding_candles_after_review(make_trade, monkeypatch, strategy,
+                                        remaining):
+    monkeypatch.setattr(trade_management_params, "preceding_clist_strat",
+                        strategy)
+    trade = make_trade("long", entry=0.7000, SL=0.6900, TP=0.7200,
+                       candles=FALLING)
+    trade.process_trademanagement(d=D, fraction=3)
+    assert len(trade.preceding_candles) == remaining
+    if strategy == "queue":
+        # the oldest candle is the one dropped
+        assert trade.preceding_candles[0].l == FALLING[1][0]
+
+
+# Full runs on the 2019 AUD_USD data, with the SL and TP far away so neither
+# is hit
+
+def far_trade(clO_pickled, clOH8_2019_pickled):
+    return UnawareTrade(start="2019-04-17 22:00:00", pair="AUD_USD",
+                        timeframe="D", type="short", SR=0.71600,
+                        entry=0.71433, SL=0.80000, TP=0.50000,
+                        clist=clO_pickled, clist_tm=clOH8_2019_pickled,
+                        connect=False)
+
+
+def test_run_gives_up_after_numperiods(monkeypatch, clO_pickled,
+                                       clOH8_2019_pickled):
+    monkeypatch.setattr(trade_management_params, "numperiods", 3)
+    trade = far_trade(clO_pickled, clOH8_2019_pickled)
+    trade.initialise(connect=False)
+    assert trade.entered
+    trade.run()
+    assert trade.outcome == "n.a."
+    assert trade.end == "n.a."
+    assert isinstance(trade.pips, float)
+
+
+def test_run_stops_at_today(monkeypatch, clO_pickled, clOH8_2019_pickled):
+    """A trade still open today has outcome 'future'"""
+    class FakeDatetime(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2019, 4, 24, 12, 0)
+
+    monkeypatch.setattr(open_trade_module, "datetime", FakeDatetime)
+    trade = far_trade(clO_pickled, clOH8_2019_pickled)
+    trade.initialise(connect=False)
+    trade.run()
+    assert trade.outcome == "future"
+    assert trade.pips == "n.a."
+    assert trade.end == "n.a."

@@ -1,5 +1,6 @@
 from __future__ import division
 import logging
+import math
 
 from forex.trading_journal.constants import ALLOWED_ATTRBS
 from forex.api.oanda.connect import Connect, OandaAuthError
@@ -21,6 +22,11 @@ from forex.params import trade_params, trade_management_params
 
 t_logger = logging.getLogger(__name__)
 t_logger.setLevel(logging.INFO)
+
+
+def _is_missing(value) -> bool:
+    """True for None and NaN"""
+    return value is None or (isinstance(value, float) and math.isnan(value))
 
 
 class Trade:
@@ -61,6 +67,11 @@ class Trade:
 
     def __init__(self, entry: float, SL: float, TP: float = None,
                  init_clist=False, **kwargs) -> None:
+        # empty spreadsheet cells arrive as NaN: treat them as not given
+        if _is_missing(TP):
+            TP = None
+        if _is_missing(kwargs.get("RR")):
+            kwargs.pop("RR", None)
         self.__dict__.update((k, v) for k, v in kwargs.items() if
                              k in ALLOWED_ATTRBS)
         self.init_clist = init_clist
