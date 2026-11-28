@@ -1,0 +1,85 @@
+# CLAUDE.md
+
+Guidance for Claude Code (and other AI assistants) working in this repository.
+
+## Project overview
+
+A Python library for working with forex price data from the OANDA v3 REST API. It is used to:
+
+- fetch and model candlestick data (`Candle`, `CandleList`)
+- detect pivots, segments, and support/resistance areas (`Pivot`, `Segment`, `HArea`)
+- simulate an automated trading strategy (`TradeBot`)
+- analyse trades recorded in an Excel trading journal and compute features for training a binary classifier that predicts trade outcomes (`TradeJournal`, `Trade`, `OpenTrade`)
+
+## Repository layout
+
+| Path | Purpose |
+|------|---------|
+| `api/oanda/connect.py` | `Connect` class: a REST client for OANDA (`query`, `fetch_candle`, ...) |
+| `api/params.py` | API settings (base URL, alignment timezone, and similar) |
+| `forex/candle.py` | `Candle` and `CandleList` (RSI, plotting, pickling) |
+| `forex/candlelist_utils.py` | `calc_SR`, `calc_atr`, `calc_diff` |
+| `forex/pivot.py` | `Pivot`, `PivotList` (ZigZag-based pivot detection, merging) |
+| `forex/segment.py` | `Segment`, `SegmentList` |
+| `forex/harea.py` | `HArea`, `HAreaList` (horizontal support/resistance areas) |
+| `trade_bot/` | `TradeBot` and helpers for stop-loss adjustment and trade prep |
+| `trading_journal/` | `TradeJournal`, `Trade`, and the `OpenTrade` strategy subclasses (`UnawareTrade`, `AwareTrade`, `BreakEvenTrade`, `TrackingTrade`, `TrackingAwareTrade`) |
+| `params.py` | Dataclasses holding the tunable parameters for each component |
+| `utils.py` | Shared helpers: pip math, date parsing, timeframe conversion, YAML config loading; defines `ROOT_DIR` and `DATA_DIR` |
+| `tests/` | pytest suite that mirrors the package layout; `tests/data/` holds the fixtures |
+
+There is no `setup.py` or `pyproject.toml`. Modules import each other from the repo root (`from forex.candle import CandleList`, `from utils import ...`, `from params import ...`), so **the repo root must be on `PYTHONPATH`**.
+
+## Setup
+
+CI runs on Python 3.9.
+
+```bash
+python -m pip install -r requirements.txt
+pip install pytest
+export PYTHONPATH=$PWD
+```
+
+## Running tests
+
+Run tests from the directories that CI uses. Some conftest fixtures are scoped per directory.
+
+```bash
+export PYTHONPATH=$PWD
+(cd tests/forex && pytest -v)
+(cd tests/api && pytest -v)
+(cd tests && pytest -v trade_bot/)
+(cd tests && pytest -v trading_journal/)
+(cd tests && pytest -v test_utils.py)
+```
+
+Run a single test with `pytest tests/forex/candle/test_CandleList.py::test_name -v`.
+
+### Tests that need the live API
+
+`api/oanda/connect.py` reads an OANDA API token from the `TOKEN` environment variable. Tests that build `Connect` objects or call `init_clist` make real HTTP calls, so they fail without a valid token. In CI the token comes from a repository secret.
+
+- **Never hard-code, log, print, or commit an API token.** This repository is public.
+- If you have no token, run the tests that use pickled fixtures only, and say which tests you could not run.
+
+## Test fixtures
+
+- Pickled `CandleList`, `Segment`, and `SegmentList` objects live in `tests/data/*.pckl` and load through fixtures in `tests/conftest.py` and `tests/forex/conftest.py`.
+- `tests/data/create_pickled_data.py` regenerates them. It needs API access.
+- If you change the attributes or `__slots__` of a pickled class, the existing `.pckl` files may stop loading. Regenerate them, or keep the change backward compatible.
+- Build fixture paths from `utils.DATA_DIR`, never from hard-coded absolute paths.
+
+## Conventions
+
+- Configuration lives in the dataclasses in `params.py` and `api/params.py`. Add new tunables there with a comment and a default. Don't scatter magic numbers through the code. Some dataclasses check their values in `__post_init__`, so keep that pattern.
+- Many classes define `__slots__`. Adding an attribute means updating `__slots__` too.
+- Each module creates its own logger (`logging.getLogger(__name__)`). Use it instead of `print`.
+- Instruments use OANDA notation (`AUD_USD`). Timeframes use OANDA granularities (`D`, `H12`, `H8`, `H4`, `H2`, `H1`, ...).
+- Pip calculations depend on the pair (for example, JPY pairs). Use `utils.calculate_pips`, `add_pips2price`, and `substract_pips2price` instead of doing the arithmetic inline.
+- Use type hints and docstrings on public functions and classes, matching the existing style.
+- Add or update tests under the matching `tests/` subdirectory whenever behaviour changes.
+
+## Public repo hygiene
+
+- Don't commit credentials, account IDs, `.env` files, or personal trading journals and data. Keep test data small and anonymised.
+- Generated output, such as plots and files under the `outdir` set in `gparams`, should not be committed.
