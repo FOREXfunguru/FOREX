@@ -26,6 +26,19 @@ class OandaAuthError(Exception):
     """The OANDA API token is missing or was rejected."""
 
 
+class OandaAPIError(Exception):
+    """OANDA answered a request with an error (raised with raise_errors=True)."""
+
+
+class OandaTemporaryError(requests.exceptions.ConnectionError):
+    """OANDA answered with an error that may pass, such as HTTP 429 (too many
+    requests) or 503. It's a ConnectionError, so the request is retried."""
+
+
+# HTTP statuses worth retrying
+TEMPORARY_STATUSES = (429, 500, 502, 503, 504)
+
+
 class Connect(object):
     """Class representing a connection to the Oanda's REST API.
 
@@ -121,7 +134,8 @@ class Connect(object):
 
     @retry()
     def query(
-        self, start: datetime, end: datetime = None, count: int = None
+        self, start: datetime, end: datetime = None, count: int = None,
+        raise_errors: bool = False
     ) -> List[Dict]:
         """Function to query Oanda's REST API
 
@@ -131,6 +145,11 @@ class Connect(object):
             count: If end is not defined, this controls the
                    number of candles from the start
                    that will be retrieved
+            raise_errors: If False (the default), an HTTP error is logged and
+                          an empty CandleList is returned, which looks the
+                          same as a period with no trading. If True, it
+                          raises OandaAPIError instead, after retrying
+                          temporary errors (TEMPORARY_STATUSES).
         Returns:
             CandleList"""
         startObj = self.validate_datetime(start)
@@ -170,6 +189,13 @@ class Connect(object):
                 raise OandaAuthError(
                     f"OANDA rejected the API token in TOKEN "
                     f"(HTTP {resp.status_code}).")
+            if raise_errors and resp.status_code != 200:
+                message = (f"OANDA returned HTTP {resp.status_code} for "
+                           f"{self.instrument} {self.granularity} {params}: "
+                           f"{resp.text[:200]}")
+                if resp.status_code in TEMPORARY_STATUSES:
+                    raise OandaTemporaryError(message)
+                raise OandaAPIError(message)
             if resp.status_code != 200:
                 raise ConnectionError(resp.status_code)
             else:

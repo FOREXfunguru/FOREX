@@ -121,6 +121,8 @@ class Trade:
         t_logger.info(f"Initialising trade: {self.pair}:{self.start}")
         count = 0
         self.entered = False
+        # the date the entry was reached: run() replays from here
+        self.entry_date = None
         for d in gen_datelist(start=self.start, timeframe=self.timeframe):
             if d.weekday() == 5:
                 continue
@@ -142,6 +144,7 @@ class Trade:
             if check_candle_overlap(cl, self.entry.price):
                 t_logger.info("Trade entered")
                 self.entered = True
+                self.entry_date = d
                 if connect is True:
                     try:
                         entry_time = self.entry.get_cross_time(

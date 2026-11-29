@@ -24,6 +24,9 @@ test = [
     "pytest-mock>=3.14.0",
 ]
 
+[project.scripts]
+forex-journal = "forex.trading_journal.journal_runner:main"
+
 [project.urls]
 Repository = "https://github.com/FOREXfunguru/FOREX"
 

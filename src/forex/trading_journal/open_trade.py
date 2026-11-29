@@ -1,5 +1,6 @@
 import logging
 import math
+from typing import List
 
 from datetime import datetime, timedelta
 
@@ -42,7 +43,20 @@ class OpenTrade(Trade):
         self.connect = connect
         self.completed = False  # is this OpenTrade completed
         self.preceding_candles = list()
+        # True if a candle touched both the SL and the TP
+        self.both_hit = False
+        # Optional function(trade, candle) -> "SL", "TP" or None that decides
+        # which of the SL and TP a candle touching both reached first, for
+        # example by looking at smaller candles. Without it, or if it returns
+        # None, the SL is assumed to have been hit first.
+        self.resolve_both_hit = None
         super().__init__(**kwargs)
+
+    def _replay_dates(self) -> List[datetime]:
+        """Dates to replay the trade over, starting at the candle where the
+        entry was reached, so price moves before entry don't count."""
+        start = getattr(self, "entry_date", None) or self.start
+        return gen_datelist(start=start, timeframe=self.timeframe)
 
     def append_trademanagement_candles(self, d: datetime, fraction: float) -> None:
         """Append the trademanagement candles to self.preceding_candles.
@@ -96,11 +110,22 @@ class OpenTrade(Trade):
 
         It also sets the outcome
         """
-        if check_candle_overlap(cl, self.SL.price):
+        sl_hit = check_candle_overlap(cl, self.SL.price)
+        tp_hit = check_candle_overlap(cl, self.TP.price)
+        if sl_hit and tp_hit:
+            self.both_hit = True
+            first = None
+            if self.resolve_both_hit is not None:
+                first = self.resolve_both_hit(self, cl)
+            if first == "TP":
+                sl_hit = False
+            else:
+                tp_hit = False
+        if sl_hit:
             t_logger.info("Sorry, SL was hit!")
             self.completed = True
             self.outcome = "failure"
-        elif check_candle_overlap(cl, self.TP.price):
+        elif tp_hit:
             t_logger.info("Great, TP was hit!")
             self.completed = True
             self.outcome = "success"
@@ -235,6 +260,36 @@ class OpenTrade(Trade):
         return True
 
 
+class FixedTrade(OpenTrade):
+    """A trade whose SL and TP never move: the first one hit decides."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+
+    def run(self) -> None:
+        """Run this FixedTrade and set its outcome."""
+        count = 0
+        cl = None
+        for d in self._replay_dates():
+            if not self._validate_datetime(d) or self.completed:
+                break
+            cl = self.fetch_candle(d)
+            if cl is None:
+                continue
+            count += 1
+            self.calculate_overlap(cl=cl)
+            if self.completed:
+                break
+            if count >= trade_management_params.numperiods:
+                self.completed = True
+                t_logger.warning(
+                    "No outcome could be calculated in the "
+                    "trade_management_params.numperiods interval"
+                )
+                self.outcome = "n.a."
+        self.finalise_trade(cl=cl)
+
+
 class UnawareTrade(OpenTrade):
     """Represents a trade that ignores whether the price is in profit or loss.
 
@@ -256,7 +311,7 @@ class UnawareTrade(OpenTrade):
             timeframe2=trade_management_params.clisttm_tf
         )
         count = 0
-        for d in gen_datelist(start=self.start, timeframe=self.timeframe):
+        for d in self._replay_dates():
             if not self._validate_datetime(d) or self.completed:
                 break
             count += 1
@@ -299,7 +354,7 @@ class AwareTrade(OpenTrade):
         )
 
         count = 0
-        for d in gen_datelist(start=self.start, timeframe=self.timeframe):
+        for d in self._replay_dates():
             if not self._validate_datetime(d) or self.completed:
                 break
             count += 1
@@ -354,7 +409,7 @@ class BreakEvenTrade(OpenTrade):
         )
 
         count = 0
-        for d in gen_datelist(start=self.start, timeframe=self.timeframe):
+        for d in self._replay_dates():
             if not self._validate_datetime(d) or self.completed:
                 break
             count += 1
@@ -412,7 +467,7 @@ class TrackingTrade(OpenTrade):
             timeframe2=trade_management_params.clisttm_tf
         )
         count = 0
-        for d in gen_datelist(start=self.start, timeframe=self.timeframe):
+        for d in self._replay_dates():
             if not self._validate_datetime(d) or self.completed:
                 break
             count += 1
@@ -453,7 +508,7 @@ class TrackingAwareTrade(OpenTrade):
             timeframe2=trade_management_params.clisttm_tf
         )
         count = 0
-        for d in gen_datelist(start=self.start, timeframe=self.timeframe):
+        for d in self._replay_dates():
             if not self._validate_datetime(d) or self.completed:
                 break
             count += 1
