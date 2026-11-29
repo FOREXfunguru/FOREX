@@ -159,9 +159,9 @@ class TestAwareTrade(TestOpenTrade):
     # trades outcome for run() function
     trades_outcome = [
         ("success", 114.0),  # outcome , pips
-        ("failure", 18.0),
+        ("failure", 6.0),  # Monday session now included
         ("failure", -141.0),
-        ("failure", 26),
+        ("failure", 67.0),  # Monday session now included
     ]
 
     @pytest.mark.parametrize(
@@ -203,14 +203,14 @@ class TestUnawareTrade(TestOpenTrade):
     # trades outcome for test_run() function
     trades_outcome = [
          ("success", 114.0),  # outcome , pips
-         ("failure", 18),
+         ("failure", 6.0),  # Monday session now included
          ("failure", -24.0),
          ("failure", -40.0),
     ]
 
     # trades outcome for test_run1() function
     trades_outcome1 = [
-         ("n.a.", -15.6),  # outcome , pips
+         ("n.a.", -12.3),  # outcome , pips; starts on a Sunday-dated candle
          ("n.a.", -15.6),
          ("n.a.", 39)
     ]
@@ -250,12 +250,13 @@ class TestUnawareTrade(TestOpenTrade):
             assert unaware_trade_object.outcome == self.trades_outcome[ix][0]
             assert unaware_trade_object.pips == self.trades_outcome[ix][1]
 
-    def test_run1(self):
+    def test_run1(self, monkeypatch):
         """Test run() with different timeframes and start of the trades.
         Just to check how well the method behaves, also this test will not
         used the pickled clists
         """
-        trade_management_params.numperiods = 5
+        # monkeypatch restores the shared parameter after the test
+        monkeypatch.setattr(trade_management_params, "numperiods", 5)
         trade_features_list = self.init_trades(mock_trades=trades_for_test_run)
         for ix in range(len(trade_features_list)):
             unaware_trade_object = UnawareTrade(
@@ -274,7 +275,7 @@ class TestTrackingTrade(TestOpenTrade):
     # trades outcome for run() function
     trades_outcome = [
         ("success", 114.0, datetime.datetime(2019, 4, 23, 21, 0)),  # outcome , pips, end datetime
-        ("failure", 9.0, datetime.datetime(2019, 5, 28, 21, 0)),
+        ("failure", -17.0, datetime.datetime(2019, 5, 20, 21, 0)),  # Monday session now included
         ("failure", -24.0, datetime.datetime(2019, 7, 22, 21, 0)),
         ("failure", -40.0, datetime.datetime(2019, 8, 27, 21, 0)),
     ]

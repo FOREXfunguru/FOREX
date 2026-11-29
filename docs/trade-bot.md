@@ -104,12 +104,12 @@ for t in trades:
         print(ot.start.date(), ot.outcome, ot.pips)
 ```
 ```
-2016-01-18 success 181.0
-2016-01-19 failure 58.0
-2016-01-20 success 177.0
-2016-01-21 failure -2.0
+2016-01-18 failure 2.0
+2016-01-19 failure -27.0
+2016-01-20 failure 5.0
+2016-01-21 failure -87.0
 ```
 
-The first candidate never reached its entry price, so it wasn't entered. The `failure` with +58 pips isn't a typo: `outcome` records whether the trade ended at the SL or the TP. Here trade management had moved the SL into profit before it was hit. See [Trades and the trading journal](trading-journal.md#outcome-and-pips).
+The first candidate never reached its entry price, so it wasn't entered. The failures with +2 and +5 pips aren't typos: `outcome` records whether the trade ended at the SL or the TP. Here trade management had moved the SL into profit before it was hit. In the 18 January trade, for example, the candles of Monday 25 January fell against it, which raised the SL from 0.6817 to 0.6940, just above the entry, and the next day's dip to 0.6919 hit it. See [Trades and the trading journal](trading-journal.md#outcome-and-pips).
 
 Next: [Trades and the trading journal](trading-journal.md).
