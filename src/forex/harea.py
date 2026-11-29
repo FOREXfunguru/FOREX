@@ -4,6 +4,7 @@ from datetime import timedelta, datetime
 from forex.api.oanda.connect import Connect
 from forex.params import gparams
 from forex.candle import Candle
+from forex.utils import pip_location
 
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
@@ -42,14 +43,9 @@ class HArea(object):
                 f"Invalid instrument '{instrument}': expected two currencies "
                 "joined by '_', e.g. 'AUD_USD'") from None
         self.instrument = instrument
-        round_number = None
-        divisor = None
-        if first == "JPY" or second == "JPY":
-            round_number = 2
-            divisor = 100
-        else:
-            round_number = 4
-            divisor = 10000
+        location = pip_location(instrument)
+        round_number = -location
+        divisor = 10 ** -location
         price = round(price, round_number)
         self.price = price
         self.pips = pips

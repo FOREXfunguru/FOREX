@@ -78,7 +78,7 @@ The test suite runs offline. `tests/conftest.py` replaces `requests.get` for eve
 - Many classes define `__slots__`. Adding an attribute means updating `__slots__` too.
 - Each module creates its own logger (`logging.getLogger(__name__)`). Use it instead of `print`.
 - Instruments use OANDA notation (`AUD_USD`). Timeframes use OANDA granularities (`D`, `H12`, `H8`, `H4`, `H2`, `H1`, ...).
-- Pip calculations depend on the pair (for example, JPY pairs). Use `forex.utils.calculate_pips`, `add_pips2price`, and `substract_pips2price` instead of doing the arithmetic inline.
+- Pip size depends on the instrument: 0.01 for JPY pairs (except HKD_JPY) and for USD_THB, USD_HUF and EUR_HUF; 0.0001 for most others; metals differ again. Use `forex.utils.pip_location` / `pip_size`, `calculate_pips`, `add_pips2price` and `substract_pips2price` instead of doing the arithmetic inline or checking for "JPY". The exceptions are in `PIP_LOCATION_EXCEPTIONS`, taken from OANDA's instrument list (`pipLocation`).
 - Use type hints and docstrings on public functions and classes, matching the existing style.
 - Add or update tests under the matching `tests/` subdirectory whenever behaviour changes.
 - Update the matching page in `docs/` when public behaviour, parameters or defaults change. Examples in the docs show real output: rerun them if you change what they print.

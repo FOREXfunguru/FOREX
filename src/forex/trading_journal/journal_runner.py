@@ -20,18 +20,20 @@ Or from the command line:
 """
 import argparse
 import logging
+import numbers
 import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pandas as pd
 import requests
 
 from forex.api.oanda.connect import Connect, OandaAPIError, OandaAuthError
 from forex.candle import Candle, CandleList
-from forex.params import trade_management_params
+from forex.params import tjournal_params, trade_management_params
 from forex.trading_journal.open_trade import (AwareTrade, BreakEvenTrade,
                                               FixedTrade, TrackingAwareTrade,
                                               TrackingTrade, UnawareTrade)
@@ -50,6 +52,20 @@ STRATEGIES = {
 }
 
 REQUIRED_COLUMNS = ["pair", "timeframe", "start", "type", "entry", "SL"]
+
+# Formats accepted for start, besides datetimes and Excel date numbers.
+# Dates are day first, as in 17/03/2022.
+START_FORMATS = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M",
+                 "%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M",
+                 "%d/%m/%y %H:%M:%S", "%d/%m/%y %H:%M")
+
+# Excel stores a date as the number of days since 30 December 1899; it ends up
+# in a CSV that way when the column isn't formatted as a date
+EXCEL_EPOCH = datetime(1899, 12, 30)
+
+# Columns that can hold the journal's own strategy label (e.g. "breakout"),
+# in order of preference, for selecting trades with 'only'
+STRATEGY_COLUMNS = ("strategy", "strat")
 
 # Columns added to the journal by run_journal
 RESULT_COLUMNS = ["entered", "entry_time", "exit_reason", "exit_price",
@@ -98,15 +114,101 @@ def _missing(value) -> bool:
 
 # Loading and checking a journal
 
-def load_journal(path, sheet_name: str = "trading_journal") -> pd.DataFrame:
-    """Read a journal from a .csv or .xlsx file and check every trade.
-
-    Required columns: pair, timeframe, start, type, entry, SL, and TP or RR
-    (or both). Any other columns, such as id or strat, are kept. Empty cells
-    and 'n.a.' count as missing.
+def parse_start(value) -> datetime:
+    """Read a trade's start: a datetime, an Excel date number such as
+    45945.53638, or text in one of START_FORMATS (e.g. 15/04/25 19:11).
 
     Raises:
-        JournalError: listing every problem, by spreadsheet row number
+        ValueError: if it's none of these
+    """
+    if isinstance(value, datetime):
+        return pd.Timestamp(value).to_pydatetime()
+    text = value.strip() if isinstance(value, str) else None
+    if (isinstance(value, numbers.Real) and not isinstance(value, bool)) or \
+            (text is not None and re.fullmatch(r"\d{5}(\.\d+)?", text)):
+        days = float(value)
+        # 20000-80000 days covers 1954 to 2119: anything else isn't a date
+        if not 20000 <= days <= 80000:
+            raise ValueError(f"not an Excel date number: {value!r}")
+        return EXCEL_EPOCH + timedelta(seconds=round(days * 86400))
+    if text is not None:
+        for fmt in START_FORMATS:
+            try:
+                return datetime.strptime(text, fmt)
+            except ValueError:
+                pass
+    raise ValueError(f"not a date and time: {value!r}")
+
+
+def pair_from_id(trade_id) -> Optional[str]:
+    """The pair at the start of a trade id, e.g. "EUR_CAD" from
+    "EURCAD 03SEP2025H8" or "EUR_CAD 03SEP2025H8". None for an empty id."""
+    if _missing(trade_id) or not str(trade_id).strip():
+        return None
+    code = re.split(r"[\s.]+", str(trade_id).strip())[0]
+    if "_" not in code and re.fullmatch(r"[A-Za-z]{6}", code):
+        return f"{code[:3].upper()}_{code[3:].upper()}"
+    return code
+
+# Time zones
+
+UTC = timezone.utc
+# OANDA aligns candles to 17:00 New York time
+NEW_YORK = ZoneInfo("America/New_York")
+
+
+def _zone(name: Optional[str]) -> ZoneInfo:
+    """The time zone called 'name' (e.g. Europe/London or UTC); None gives
+    tjournal_params.timezone."""
+    name = name or tjournal_params.timezone
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise JournalError(f"unknown time zone {name!r}: use a name such as "
+                           "Europe/London or UTC") from None
+
+
+def to_utc(local: datetime, zone: ZoneInfo) -> datetime:
+    """Convert a time written in 'zone' to UTC, without time zone
+    information, like candle times. A time that happens twice when the
+    clocks go back is read as its first occurrence.
+
+    Raises:
+        ValueError: for a time skipped when the clocks go forward
+    """
+    utc = local.replace(tzinfo=zone).astimezone(UTC)
+    if utc.astimezone(zone).replace(tzinfo=None) != local:
+        raise ValueError(f"{local:%d/%m/%Y %H:%M} doesn't exist in {zone.key}: "
+                         "the clocks went forward then")
+    return utc.replace(tzinfo=None)
+
+
+def from_utc(utc: datetime, zone: ZoneInfo) -> datetime:
+    """Convert a UTC time, such as a candle's, to 'zone' time."""
+    return utc.replace(tzinfo=UTC).astimezone(zone).replace(tzinfo=None)
+
+
+def _utc_candle_open(d: datetime, timeframe) -> bool:
+    """True if 'd', read as UTC, is exactly when a candle of this timeframe
+    opens (OANDA candles open at 17:00 New York time and every 'timeframe'
+    hours from then). Timeframes under 4 hours open every hour or two, so
+    they're never reported."""
+    if not isinstance(timeframe, str) or not re.fullmatch(r"D|H\d+", timeframe):
+        return False
+    hours = 24 if timeframe == "D" else int(timeframe[1:])
+    if hours < 4 or d.minute or d.second:
+        return False
+    ny = d.replace(tzinfo=UTC).astimezone(NEW_YORK)
+    return ny.minute == 0 and (ny.hour - 17) % hours == 0
+
+
+def _read_journal(path, sheet_name: str, only,
+                  strategy_column: Optional[str]) -> Tuple[pd.DataFrame, set]:
+    """Read a journal, select the trades to analyse, take missing pairs from
+    the ids and check the columns are there.
+
+    Returns:
+        the table, and the index of the rows whose pair came from the id
     """
     path = Path(path)
     suffix = path.suffix.lower()
@@ -119,8 +221,22 @@ def load_journal(path, sheet_name: str = "trading_journal") -> pd.DataFrame:
 
     df.columns = [str(c).strip() for c in df.columns]
     df = df.replace("n.a.", float("nan")).dropna(how="all")
+    if only is not None:
+        df = _select_strategy(df, only, strategy_column, path)
+
+    # take missing pairs from the start of the id
+    from_id = set()
+    if "id" in df.columns:
+        if "pair" not in df.columns:
+            df["pair"] = None
+        df["pair"] = df["pair"].astype(object)
+        no_pair = df["pair"].map(lambda v: _missing(v) or not str(v).strip())
+        df.loc[no_pair, "pair"] = df.loc[no_pair, "id"].map(pair_from_id)
+        from_id = set(df.index[no_pair])
 
     missing = [c for c in REQUIRED_COLUMNS if c not in df.columns]
+    if "pair" in missing:
+        missing[missing.index("pair")] = "pair (or an id that starts with it)"
     if "TP" not in df.columns and "RR" not in df.columns:
         missing.append("TP or RR")
     if missing:
@@ -134,38 +250,170 @@ def load_journal(path, sheet_name: str = "trading_journal") -> pd.DataFrame:
     for col in ("pair", "timeframe", "type", "start"):
         df[col] = df[col].map(lambda v: v.strip() if isinstance(v, str) else v)
     df["type"] = df["type"].map(lambda v: v.lower() if isinstance(v, str) else v)
+    return df, from_id
 
-    problems = []
+
+# Columns of the table returned by check_journal
+PROBLEM_COLUMNS = ["row", "id", "column", "value", "level", "problem"]
+
+
+def _find_problems(df: pd.DataFrame, from_id=frozenset(),
+                   zone: ZoneInfo = ZoneInfo("UTC")) -> pd.DataFrame:
+    """Every problem in the journal's trades, one per line (PROBLEM_COLUMNS).
+
+    level is "error" for problems that stop a trade being run, and "warning"
+    for dates that look wrong but don't stop it (see _date_warnings).
+    """
+    records = []
     for ix, row in df.iterrows():
-        # +2: spreadsheet rows count from 1 and the first holds the header
-        problems += [f"row {ix + 2}: {p}" for p in _row_problems(row)]
-    if problems:
-        raise JournalError(f"{path}: invalid trades:\n  " + "\n  ".join(problems))
+        found = [("error", col, msg) for col, msg in _row_problems(row, zone)]
+        found += [("warning", col, msg) for col, msg in _date_warnings(row, zone)]
+        for level, col, msg in found:
+            if ix in from_id and col == "pair":
+                msg = f"{msg} (taken from id {row['id']!r})"
+            records.append({
+                # +2: spreadsheet rows count from 1, the first is the header
+                "row": ix + 2,
+                "id": row["id"] if "id" in row.index else None,
+                "column": col,
+                "value": row[col] if col in row.index else None,
+                "level": level,
+                "problem": msg,
+            })
+    problems = pd.DataFrame(records, columns=PROBLEM_COLUMNS)
+    problems.attrs["trades"] = len(df)
+    problems.attrs["timezone"] = zone.key
+    return problems
 
-    df["start"] = df["start"].map(try_parsing_date)
+
+def load_journal(path, sheet_name: str = "trading_journal",
+                 only=None, strategy_column: Optional[str] = None,
+                 timezone: Optional[str] = None) -> pd.DataFrame:
+    """Read a journal from a .csv or .xlsx file and check every trade.
+
+    Required columns: pair, timeframe, start, type, entry, SL, and TP or RR
+    (or both). Any other columns, such as id or strat, are kept. Empty cells
+    and 'n.a.' count as missing.
+
+    Without a pair column, or where a row's pair is empty, the pair is taken
+    from the start of its id (see pair_from_id). start can be text such as
+    15/04/25 19:11 or an Excel date number (see parse_start).
+
+    Arguments:
+        only: keep only the trades with this strategy label (or any of a
+              list of labels), e.g. "breakout". Case and surrounding spaces
+              are ignored. Only the kept trades are checked.
+        strategy_column: the column holding the labels. Defaults to the
+                         first of STRATEGY_COLUMNS ("strategy", "strat")
+                         the journal has.
+        timezone: time zone of the journal's times, e.g. "Europe/London" or
+                  "UTC". Defaults to tjournal_params.timezone.
+
+    Returns:
+        The journal, with start as written and a start_utc column with it
+        converted to UTC, the time zone of OANDA's candles.
+        attrs["timezone"] holds the journal's time zone.
+
+    Raises:
+        JournalError: listing every error, by spreadsheet row number.
+            Warnings don't stop loading: see check_journal.
+    """
+    zone = _zone(timezone)
+    df, from_id = _read_journal(path, sheet_name, only, strategy_column)
+    problems = _find_problems(df, from_id, zone)
+    errors = problems[problems["level"] == "error"]
+    if not errors.empty:
+        raise JournalError(f"{path}: invalid trades:\n  " + "\n  ".join(
+            f"row {r.row}: {r.problem}" for r in errors.itertuples()))
+
+    df["start"] = df["start"].map(parse_start)
+    df["start_utc"] = df["start"].map(lambda d: to_utc(d, zone))
     for col in ("entry", "SL", "TP", "RR"):
         df[col] = pd.to_numeric(df[col])
+    df.attrs["timezone"] = zone.key
     return df
 
 
-def _row_problems(row) -> List[str]:
+def check_journal(path, sheet_name: str = "trading_journal", only=None,
+                  strategy_column: Optional[str] = None,
+                  timezone: Optional[str] = None) -> pd.DataFrame:
+    """Check a journal without running it, and list every problem.
+
+    No prices are downloaded. Takes the same arguments as load_journal.
+
+    Returns:
+        One line per problem, with PROBLEM_COLUMNS: the spreadsheet row, the
+        trade's id, the column and its value, the level and the problem.
+        Errors stop a trade being run (e.g. a start that isn't a date);
+        warnings point at dates that look wrong but don't stop it (e.g. a
+        start a few days after the date in the id). Empty if all is well.
+        attrs["trades"] holds the number of trades checked.
+
+    Raises:
+        JournalError: if the journal can't be read at all, e.g. columns
+            are missing
+    """
+    zone = _zone(timezone)
+    df, from_id = _read_journal(path, sheet_name, only, strategy_column)
+    return _find_problems(df, from_id, zone)
+
+
+def _select_strategy(df: pd.DataFrame, only, column: Optional[str],
+                     path) -> pd.DataFrame:
+    """The rows whose strategy label is 'only' (a label or a list of them)."""
+    if column is None:
+        column = next((c for c in STRATEGY_COLUMNS if c in df.columns), None)
+        if column is None:
+            raise JournalError(
+                f"{path}: no strategy column to select trades by: expected "
+                f"one of {', '.join(STRATEGY_COLUMNS)}, or name the column "
+                "with strategy_column (--strategy-column)")
+    elif column not in df.columns:
+        raise JournalError(f"{path}: no column named {column!r}")
+
+    labels = [only] if isinstance(only, str) else list(only)
+    wanted = {str(label).strip().lower() for label in labels}
+    normalised = df[column].map(
+        lambda v: None if _missing(v) else str(v).strip().lower())
+    selected = df[normalised.isin(wanted)]
+    if selected.empty:
+        available = sorted({str(v).strip() for v in df[column] if not _missing(v)})
+        raise JournalError(
+            f"{path}: no trades with {column} "
+            f"{' or '.join(repr(label) for label in labels)}. "
+            f"The {column} column has: {', '.join(available)}")
+    return selected
+
+
+def _row_problems(row, zone: ZoneInfo = ZoneInfo("UTC")) -> List[Tuple[str, str]]:
+    """Errors in one trade, as (column, message). 'zone' is the time zone
+    of the journal's times."""
     problems = []
     if not (isinstance(row["pair"], str)
             and re.fullmatch(r"[A-Z]{3}_[A-Z]{3}", row["pair"])):
-        problems.append(f"pair must look like AUD_USD, got {row['pair']!r}")
+        problems.append(("pair", f"pair must look like AUD_USD, got {row['pair']!r}"))
     if not (isinstance(row["timeframe"], str)
             and re.fullmatch(r"D|H\d+", row["timeframe"])):
-        problems.append("timeframe must be D or H<hours> (e.g. H4), "
-                        f"got {row['timeframe']!r}")
+        problems.append(("timeframe", "timeframe must be D or H<hours> (e.g. H4), "
+                                      f"got {row['timeframe']!r}"))
     if row["type"] not in ("long", "short"):
-        problems.append(f"type must be long or short, got {row['type']!r}")
+        problems.append(("type", f"type must be long or short, got {row['type']!r}"))
     try:
         if _missing(row["start"]):
             raise ValueError
-        try_parsing_date(row["start"])
+        start = parse_start(row["start"])
+        if not _plausible_year(start):
+            problems.append(("start", f"start year {start.year} looks wrong, "
+                                      f"got {row['start']!r}"))
+        else:
+            try:
+                to_utc(start, zone)
+            except ValueError as err:
+                problems.append(("start", f"start {err}"))
     except (ValueError, TypeError):
-        problems.append("start must be a date and time such as "
-                        f"2019-04-17 22:00:00, got {row['start']!r}")
+        problems.append(("start", "start must be a date and time such as "
+                                  "2019-04-17 22:00:00 or 15/04/25 19:11, "
+                                  f"got {row['start']!r}"))
 
     prices = {}
     for col in ("entry", "SL", "TP", "RR"):
@@ -173,28 +421,122 @@ def _row_problems(row) -> List[str]:
         if _missing(value):
             prices[col] = None
             if col in ("entry", "SL"):
-                problems.append(f"{col} is missing")
+                problems.append((col, f"{col} is missing"))
             continue
         try:
             prices[col] = float(value)
         except (TypeError, ValueError):
-            problems.append(f"{col} must be a number, got {value!r}")
+            problems.append((col, f"{col} must be a number, got {value!r}"))
             prices[col] = None
     if _missing(row["TP"]) and _missing(row["RR"]):
-        problems.append("give a TP or an RR")
+        problems.append(("TP", "give a TP or an RR"))
     if prices["RR"] is not None and prices["RR"] <= 0:
-        problems.append("RR must be positive")
+        problems.append(("RR", "RR must be positive"))
 
     entry, sl, tp = prices["entry"], prices["SL"], prices["TP"]
     if entry is not None and sl is not None and row["type"] in ("long", "short"):
         long = row["type"] == "long"
         if (sl >= entry) if long else (sl <= entry):
             side = "below" if long else "above"
-            problems.append(f"SL must be {side} the entry for a {row['type']} trade")
+            problems.append(("SL", f"SL must be {side} the entry for a "
+                                   f"{row['type']} trade"))
         if tp is not None and ((tp <= entry) if long else (tp >= entry)):
             side = "above" if long else "below"
-            problems.append(f"TP must be {side} the entry for a {row['type']} trade")
+            problems.append(("TP", f"TP must be {side} the entry for a "
+                                   f"{row['type']} trade"))
     return problems
+
+
+def _plausible_year(d: datetime) -> bool:
+    return 1990 <= d.year <= datetime.now().year + 1
+
+
+MONTHS = {m: i for i, m in enumerate(
+    ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT",
+     "NOV", "DEC"], start=1)}
+
+
+def _date_in_id(trade_id) -> Tuple[Optional[datetime], Optional[str]]:
+    """The date written in an id such as "AUD_USD 15APR2025H8".
+
+    Returns:
+        (date, the text it was read from); (None, text) if the text isn't a
+        valid date, e.g. "03SSEP2025"; (None, None) if the id has no date
+    """
+    if _missing(trade_id):
+        return None, None
+    m = re.search(r"(\d{1,2})([A-Za-z]{3,5})(\d{4})", str(trade_id))
+    if not m:
+        return None, None
+    month = m.group(2).upper()
+    month = "SEP" if month == "SEPT" else month
+    try:
+        return datetime(int(m.group(3)), MONTHS[month], int(m.group(1))), m.group(0)
+    except (KeyError, ValueError):
+        return None, m.group(0)
+
+
+def _market_closed(d: datetime) -> bool:
+    """True when the forex market is certainly closed, in UTC or UK time:
+    Friday from 23:00, Saturday, and Sunday until 20:00."""
+    return (d.weekday() == 5 or (d.weekday() == 6 and d.hour < 20)
+            or (d.weekday() == 4 and d.hour >= 23))
+
+
+def _date_warnings(row, zone: ZoneInfo = ZoneInfo("UTC")) -> List[Tuple[str, str]]:
+    """Dates in one trade that look wrong but don't stop it being run, as
+    (column, message). A start that can't be read is an error instead.
+    'zone' is the time zone of the journal's times."""
+    warnings = []
+    try:
+        start = parse_start(row["start"])
+        start_utc = to_utc(start, zone)
+    except (ValueError, TypeError):
+        return warnings
+    if not _plausible_year(start):
+        return warnings
+
+    if start_utc > datetime.now(UTC).replace(tzinfo=None):
+        warnings.append(("start", f"start ({start:%d/%m/%Y %H:%M}) is in the future"))
+    # a UTC time where the journal isn't in UTC: probably copied from a chart
+    # showing UTC. It only matters when the journal's zone differs from UTC.
+    if start_utc != start and _utc_candle_open(start, row["timeframe"]):
+        warnings.append(("start", f"start ({start:%d/%m/%Y %H:%M}) is exactly "
+                                  f"when a {row['timeframe']} candle opens in "
+                                  "UTC: if it was copied from a chart showing "
+                                  f"UTC, write it in {zone.key} time"))
+    if _market_closed(start):
+        warnings.append(("start", f"start ({start:%a %d/%m/%Y %H:%M}) is when "
+                                  "the market is closed"))
+
+    id_date, id_text = _date_in_id(row["id"] if "id" in row.index else None)
+    if id_date is None and id_text is not None:
+        warnings.append(("id", f"the date in the id ({id_text}) isn't a valid date"))
+    elif id_date is not None:
+        days = (start.date() - id_date.date()).days
+        # a candle opening in the evening belongs to the next day's session,
+        # e.g. a daily trade starting at 22:00 on the 3rd is the 4th's
+        evening_before = days == -1 and start.hour >= 20
+        if days and not evening_before:
+            when = "after" if days > 0 else "before"
+            plural = "s" if abs(days) != 1 else ""
+            warnings.append(("start", f"start ({start:%d/%m/%Y}) is {abs(days)} "
+                                      f"day{plural} {when} the date in the id "
+                                      f"({id_text})"))
+
+    if "end" in row.index and not _missing(row["end"]) and str(row["end"]).strip():
+        try:
+            end = parse_start(row["end"])
+        except (ValueError, TypeError):
+            warnings.append(("end", f"end isn't a date and time, got {row['end']!r}"))
+        else:
+            if not _plausible_year(end):
+                warnings.append(("end", f"end year {end.year} looks wrong, "
+                                        f"got {row['end']!r}"))
+            elif end < start:
+                warnings.append(("end", f"end ({end:%d/%m/%Y %H:%M}) is before "
+                                        f"start ({start:%d/%m/%Y %H:%M})"))
+    return warnings
 
 
 # Fetching candles in bulk
@@ -297,7 +639,7 @@ def _prefetch(df: pd.DataFrame, fetcher: CandleFetcher, strategy: str,
     ranges of trades that are close in time into one download."""
     needed: Dict[Tuple[str, str], List[Tuple[datetime, datetime]]] = {}
     for _, row in df.iterrows():
-        window = _window(row["start"], row["timeframe"], expires, max_candles)
+        window = _window(_utc_start(row), row["timeframe"], expires, max_candles)
         timeframes = [row["timeframe"]]
         if strategy != "fixed":
             timeframes.append(trade_management_params.clisttm_tf)
@@ -336,21 +678,28 @@ def _aligned_start(start: datetime, clist: CandleList, period: timedelta) -> dat
     return start
 
 
+def _utc_start(row) -> datetime:
+    """A loaded row's start in UTC (rows without start_utc are UTC already)."""
+    return row["start_utc"] if "start_utc" in row.index else row["start"]
+
+
 def run_trade(row, fetcher: CandleFetcher, strategy: str = "fixed",
               expires: int = 2,
-              max_candles: Optional[int] = None) -> dict:
-    """Replay one journal row and return its RESULT_COLUMNS."""
+              max_candles: Optional[int] = None,
+              zone: ZoneInfo = ZoneInfo("UTC")) -> dict:
+    """Replay one journal row and return its RESULT_COLUMNS, with times in
+    'zone', the journal's time zone."""
     max_candles = max_candles or trade_management_params.numperiods
     pair, timeframe = row["pair"], row["timeframe"]
     period = candle_period(timeframe)
-    w_start, w_end = _window(row["start"], timeframe, expires, max_candles)
+    w_start, w_end = _window(_utc_start(row), timeframe, expires, max_candles)
     window_capped = w_end > fetcher.now
     clist = fetcher.candles(pair, timeframe, w_start, w_end)
     tm_tf = trade_management_params.clisttm_tf
     clist_tm = (CandleList(instrument=pair, granularity=tm_tf)
                 if strategy == "fixed"
                 else fetcher.candles(pair, tm_tf, w_start, w_end))
-    start = _aligned_start(row["start"], clist, period)
+    start = _aligned_start(_utc_start(row), clist, period)
     if strategy != "fixed" and clist.candles and not clist_tm.candles:
         # a managed trade replayed without them would silently act as fixed
         raise RuntimeError(f"No {tm_tf} candles for {pair} around {start}: "
@@ -377,7 +726,7 @@ def run_trade(row, fetcher: CandleFetcher, strategy: str = "fixed",
         return result
 
     result["entered"] = True
-    result["entry_time"] = try_parsing_date(trade.entry_time)
+    result["entry_time"] = from_utc(try_parsing_date(trade.entry_time), zone)
     try:
         trade.run()
     except ValueError as err:
@@ -391,7 +740,8 @@ def run_trade(row, fetcher: CandleFetcher, strategy: str = "fixed",
                              "n.a.": "timeout", "future": "open"}[trade.outcome]
     if result["exit_reason"] != "open":
         result["exit_price"] = trade.exit
-        result["exit_time"] = trade.end if isinstance(trade.end, datetime) else None
+        result["exit_time"] = (from_utc(trade.end, zone)
+                               if isinstance(trade.end, datetime) else None)
         result["pips"] = trade.pips
     return result
 
@@ -399,7 +749,10 @@ def run_trade(row, fetcher: CandleFetcher, strategy: str = "fixed",
 def run_journal(path, output=None, strategy: str = "fixed", expires: int = 2,
                 max_candles: Optional[int] = None,
                 sheet_name: str = "trading_journal",
-                fetcher: Optional[CandleFetcher] = None) -> pd.DataFrame:
+                fetcher: Optional[CandleFetcher] = None,
+                only=None,
+                strategy_column: Optional[str] = None,
+                timezone: Optional[str] = None) -> pd.DataFrame:
     """Replay every trade in a journal against OANDA prices.
 
     Arguments:
@@ -413,10 +766,19 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 2,
                      trade_management_params.numperiods (30).
         sheet_name: worksheet to read from an .xlsx journal
         fetcher: a CandleFetcher to reuse, for example across journals
+        only: run only the trades with this strategy label in the journal
+              (or any of a list of labels), e.g. "breakout". Not to be
+              confused with 'strategy', which is how the SL is managed.
+        strategy_column: the column holding those labels (see load_journal)
+        timezone: time zone of the journal's times, e.g. "Europe/London" or
+                  "UTC". Defaults to tjournal_params.timezone. Times are
+                  converted to UTC to match OANDA's candles, and the result
+                  times are given back in this time zone.
 
     Returns:
         The journal, starting with its id and pair columns (a trade without
-        an id gets "<pair> <YYYYMMDD>"), with RESULT_COLUMNS added:
+        an id gets "<pair> <YYYYMMDD>"), with RESULT_COLUMNS added, all times
+        in the journal's time zone (attrs["timezone"]):
             entered      whether the entry price was reached in time
             entry_time   open time of the candle where it was reached
             exit_reason  "TP", "SL", "timeout" (neither hit in time),
@@ -430,7 +792,9 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 2,
     if strategy not in STRATEGIES:
         raise ValueError(f"Unknown strategy {strategy!r}: use one of "
                          f"{', '.join(STRATEGIES)}")
-    df = load_journal(path, sheet_name=sheet_name)
+    df = load_journal(path, sheet_name=sheet_name, only=only,
+                      strategy_column=strategy_column, timezone=timezone)
+    zone = ZoneInfo(df.attrs["timezone"])
     fetcher = fetcher or CandleFetcher()
     max_candles = max_candles or trade_management_params.numperiods
 
@@ -439,12 +803,12 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 2,
     trade_management_params.numperiods = max_candles
     try:
         _prefetch(df, fetcher, strategy, expires, max_candles)
-        rows = [run_trade(row, fetcher, strategy, expires, max_candles)
+        rows = [run_trade(row, fetcher, strategy, expires, max_candles, zone)
                 for _, row in df.iterrows()]
     finally:
         trade_management_params.numperiods = saved
 
-    results = df.copy()
+    results = df.drop(columns="start_utc")
     # every trade gets an id: the journal's own, or "<pair> <YYYYMMDD>"
     if "id" not in results.columns:
         results["id"] = None
@@ -461,6 +825,7 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 2,
         results[col] = computed[col]
     results["pips"] = pd.to_numeric(results["pips"])
     results["exit_price"] = pd.to_numeric(results["exit_price"])
+    results.attrs["timezone"] = zone.key
     j_logger.info(f"Ran {len(results)} trades with {fetcher.requests} API requests")
     if output is not None:
         write_results(results, output)
@@ -509,6 +874,26 @@ def summarise(results: pd.DataFrame, by: Optional[str] = None) -> pd.DataFrame:
                         index=pd.Index([key for key, _ in groups], name=by))
 
 
+def format_problems(problems: pd.DataFrame) -> str:
+    """The table from check_journal as text, one problem per line."""
+    trades = problems.attrs.get("trades")
+    of_trades = f" of {trades}" if trades is not None else ""
+    if problems.empty:
+        return f"No problems found in {trades} trades." if trades else "No problems found."
+    errors = int((problems["level"] == "error").sum())
+    warnings = len(problems) - errors
+    rows = problems["row"].nunique()
+    lines = [f"{errors} error{'s' if errors != 1 else ''} and {warnings} "
+             f"warning{'s' if warnings != 1 else ''} in {rows}{of_trades} "
+             f"trades:", ""]
+    ids = [("" if _missing(i) else str(i)) for i in problems["id"]]
+    id_width = max([len("id")] + [len(i) for i in ids])
+    lines.append(f"{'row':>5}  {'id':<{id_width}}  {'level':<7}  problem")
+    for r, i in zip(problems.itertuples(), ids):
+        lines.append(f"{r.row:>5}  {i:<{id_width}}  {r.level:<7}  {r.problem}")
+    return "\n".join(lines)
+
+
 def main(argv=None) -> int:
     """Command-line entry point: forex-journal JOURNAL [-o OUTPUT] ..."""
     parser = argparse.ArgumentParser(
@@ -520,9 +905,23 @@ def main(argv=None) -> int:
     parser.add_argument("journal", help="the journal, a .csv or .xlsx file")
     parser.add_argument("-o", "--output",
                         help="where to write the results (.csv or .xlsx); "
-                             "default: <journal>_results.csv")
+                             "default: <journal>_results.csv. With --check, "
+                             "where to write the list of problems")
+    parser.add_argument("--check", action="store_true",
+                        help="only check the journal and list the rows with "
+                             "problems: errors stop a trade being run, "
+                             "warnings flag dates that look wrong. Downloads "
+                             "no prices and needs no token")
+    parser.add_argument("--only", metavar="LABEL",
+                        help="analyse only the trades with this label in the "
+                             "journal's strategy column, e.g. breakout")
+    parser.add_argument("--strategy-column", metavar="NAME",
+                        help="column with the labels for --only (default: "
+                             "strategy, or strat)")
     parser.add_argument("--strategy", choices=list(STRATEGIES), default="fixed",
-                        help="how the SL is managed (default: fixed, never moved)")
+                        help="how the SL is managed while a trade is open "
+                             "(default: fixed, never moved). Not the "
+                             "journal's strategy column: see --only")
     parser.add_argument("--expires", type=int, default=2,
                         help="candles after start in which the entry must be "
                              "reached (default: 2)")
@@ -530,6 +929,11 @@ def main(argv=None) -> int:
                         default=trade_management_params.numperiods,
                         help="candles after entry to wait for the SL or TP "
                              "(default: %(default)s)")
+    parser.add_argument("--timezone", default=tjournal_params.timezone,
+                        metavar="ZONE",
+                        help="time zone of the journal's times, e.g. "
+                             "Europe/London or UTC (default: %(default)s, set "
+                             "in tjournal_params.timezone). Results use it too")
     parser.add_argument("--sheet", default="trading_journal",
                         help="worksheet to read from an .xlsx journal")
     parser.add_argument("--by", help="column to summarise by, e.g. strat")
@@ -543,24 +947,57 @@ def main(argv=None) -> int:
     if not args.verbose:
         for handler in handlers:
             handler.setLevel(logging.WARNING)
+    try:
+        return _main(args)
+    finally:
+        for handler, level in zip(handlers, levels):
+            handler.setLevel(level)
 
+
+def _main(args) -> int:
     journal = Path(args.journal)
+    try:
+        problems = check_journal(journal, sheet_name=args.sheet, only=args.only,
+                                 strategy_column=args.strategy_column,
+                                 timezone=args.timezone)
+    except (JournalError, FileNotFoundError) as err:
+        print(f"error: {err}", file=sys.stderr)
+        return 1
+    errors = problems[problems["level"] == "error"]
+
+    if args.check:
+        print(format_problems(problems))
+        if args.output:
+            write_results(problems, args.output)
+            print(f"\nProblems written to {args.output}")
+        return 1 if not errors.empty else 0
+
+    if not errors.empty:
+        errors.attrs = problems.attrs
+        print(f"error: {journal}: some trades can't be run\n\n"
+              f"{format_problems(errors)}", file=sys.stderr)
+        return 1
+    warnings = len(problems) - len(errors)
+    if warnings:
+        print(f"note: {warnings} warning{'s' if warnings != 1 else ''} about "
+              f"dates in the journal; list them with --check", file=sys.stderr)
+
     output = args.output or journal.with_name(f"{journal.stem}_results.csv")
     try:
         results = run_journal(journal, output=output, strategy=args.strategy,
                               expires=args.expires,
                               max_candles=args.max_candles,
-                              sheet_name=args.sheet)
+                              sheet_name=args.sheet, only=args.only,
+                              strategy_column=args.strategy_column,
+                              timezone=args.timezone)
     except (JournalError, OandaAuthError, OandaAPIError, FileNotFoundError,
             requests.exceptions.ConnectionError) as err:
         print(f"error: {err}", file=sys.stderr)
         return 1
-    finally:
-        for handler, level in zip(handlers, levels):
-            handler.setLevel(level)
     with pd.option_context("display.width", 120):
         print(summarise(results, by=args.by).to_string())
-    print(f"\nResults written to {output}")
+    print(f"\nTimes are {results.attrs['timezone']} time. "
+          f"Results written to {output}")
     return 0
 
 

@@ -96,3 +96,44 @@ def test_load_config_yaml_file(tmp_path):
     f = tmp_path / "levels.yaml"
     f.write_text("AUD_USD:\n  - 0.69185\n  - 0.71600\n")
     assert load_config_yaml_file(str(f)) == {"AUD_USD": [0.69185, 0.716]}
+
+
+# Pip sizes as OANDA defines them, not just "JPY or not"
+
+from forex.utils import pip_location, pip_size
+
+
+@pytest.mark.parametrize("pair,location", [
+    ("AUD_USD", -4), ("EUR_GBP", -4), ("USD_SGD", -4), ("ZAR_JPY", -2),
+    ("USD_JPY", -2), ("EUR_JPY", -2),
+    # exceptions to "0.01 for JPY pairs, 0.0001 otherwise"
+    ("USD_THB", -2), ("USD_HUF", -2), ("EUR_HUF", -2), ("HKD_JPY", -4),
+    ("XAU_USD", -2), ("XAG_USD", -4), ("XAU_JPY", 1),
+])
+def test_pip_location(pair, location):
+    assert pip_location(pair) == location
+    assert pip_size(pair) == pytest.approx(10.0 ** location)
+
+
+def test_pip_location_needs_a_pair():
+    with pytest.raises(ValueError):
+        pip_location("AUDUSD")
+
+
+@pytest.mark.parametrize("pair,price_diff,pips", [
+    ("USD_THB", 0.62, "62.0"),       # was 6200.0: THB was taken as 0.0001
+    ("USD_HUF", 1.5, "150.0"),
+    ("HKD_JPY", 0.0025, "25.0"),     # was 0.2: HKD_JPY was taken as 0.01
+    ("XAU_USD", 12.5, "1250.0"),
+])
+def test_calculate_pips_other_pip_sizes(pair, price_diff, pips):
+    assert calculate_pips(pair, price_diff) == pips
+
+
+def test_thb_prices_and_profit():
+    assert add_pips2price("USD_THB", 31.07, 25) == pytest.approx(31.32)
+    assert substract_pips2price("USD_THB", 31.07, 25) == pytest.approx(30.82)
+    # the USD_THB trades from the journal: 62, 51 and 31 pips, not thousands
+    assert calculate_profit(prices=(31.69, 31.07), type="long", pair="USD_THB") == 62.0
+    assert calculate_profit(prices=(32.252, 32.763), type="short", pair="USD_THB") == pytest.approx(51.1)
+    assert calculate_profit(prices=(33.441, 33.748), type="short", pair="USD_THB") == pytest.approx(30.7)

@@ -203,3 +203,9 @@ def test_rsibounces_needs_rsi():
     clist = _clist_with_rsi([0.70, 0.71], [None, None])
     with pytest.raises(Exception, match="run calc_rsi first"):
         clist.calc_rsi_bounces()
+
+
+def test_get_length_pips_thb():
+    clist = _clist_with_rsi([31.07, 31.20, 31.69], [50, 50, 50])
+    clist.instrument = "USD_THB"
+    assert clist.get_length_pips() == 62

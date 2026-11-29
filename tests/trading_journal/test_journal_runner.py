@@ -14,6 +14,16 @@ from datadir import DATA_DIR
 HEADER = "pair,timeframe,start,type,entry,SL,TP,RR,strat\n"
 
 
+@pytest.fixture(autouse=True)
+def utc_journals(monkeypatch):
+    """The made-up trades and the sample journal in these tests are written
+    in UTC; the default time zone for journals is UK time. Tests of time
+    zones set it explicitly."""
+    from forex.params import tjournal_params
+
+    monkeypatch.setattr(tjournal_params, "timezone", "UTC")
+
+
 def write_csv(tmp_path, body, header=HEADER, name="journal.csv"):
     path = tmp_path / name
     path.write_text(header + body)
@@ -407,3 +417,445 @@ def test_ids_made_when_there_is_no_id_column(tmp_path):
                                        (0.7200, 0.7310, 0.7190, 0.7300)]))
     results = run_rows(tmp_path, LONG, fetcher)
     assert results["id"].tolist() == ["AUD_USD 20190415"]
+
+
+# Analysing one strategy from the journal
+
+STRATS = ("strategy,pair,timeframe,start,type,entry,SL,TP\n"
+          "breakout,AUD_USD,D,2019-04-15 21:00:00,long,0.7100,0.6900,0.7300\n"
+          " Continuation ,AUD_USD,D,2019-04-16 21:00:00,long,0.7100,0.6900,0.7300\n"
+          "BREAKOUT,AUD_USD,D,2019-04-17 21:00:00,long,0.7100,0.6900,0.7300\n")
+
+
+def test_only_selects_one_strategy(tmp_path):
+    path = write_csv(tmp_path, STRATS, header="")
+    df = load_journal(path, only="breakout")
+    # case is ignored; the index still gives the spreadsheet row (index + 2)
+    assert df["strategy"].tolist() == ["breakout", "BREAKOUT"]
+    assert df.index.tolist() == [0, 2]
+    assert load_journal(path, only="continuation")["start"].tolist() == [
+        dt.datetime(2019, 4, 16, 21)]
+    assert len(load_journal(path, only=["breakout", "continuation"])) == 3
+
+
+def test_only_checks_just_the_selected_trades(tmp_path):
+    path = write_csv(tmp_path, STRATS + "breakout,AUDUSD,D,bad date,long,,,\n"
+                                        "other,AUDUSD,W,bad date,long,,,\n",
+                     header="")
+    with pytest.raises(JournalError) as err:
+        load_journal(path, only="breakout")
+    message = str(err.value)
+    # row 5 is a breakout trade: reported, with its spreadsheet row number
+    assert "row 5: pair must look like AUD_USD" in message
+    # row 6 belongs to another strategy: ignored
+    assert "row 6" not in message
+    assert len(load_journal(path, only="continuation")) == 1
+
+
+def test_only_uses_strat_when_there_is_no_strategy_column(tmp_path):
+    path = write_csv(tmp_path, LONG)   # HEADER's label column is 'strat'
+    assert len(load_journal(path, only="c")) == 1
+
+
+def test_only_with_a_named_column(tmp_path):
+    path = write_csv(tmp_path, "AUD_USD,D,2019-04-15 21:00:00,long,0.71,0.69,0.73,x\n",
+                     header="pair,timeframe,start,type,entry,SL,TP,setup\n")
+    assert len(load_journal(path, only="x", strategy_column="setup")) == 1
+    with pytest.raises(JournalError, match="no column named 'nope'"):
+        load_journal(path, only="x", strategy_column="nope")
+    with pytest.raises(JournalError, match="no strategy column"):
+        load_journal(path, only="x")
+
+
+def test_only_unknown_label_lists_the_labels(tmp_path):
+    path = write_csv(tmp_path, STRATS, header="")
+    with pytest.raises(JournalError,
+                       match="no trades with strategy 'range'. The strategy "
+                             "column has: BREAKOUT, Continuation, breakout"):
+        load_journal(path, only="range")
+
+
+def test_run_journal_only(sample_csv):
+    results = run_journal(sample_csv, only="cont", fetcher=CandleFetcher())
+    assert results["pair"].tolist() == ["NZD_USD"]
+    assert results["exit_reason"].tolist() == ["TP"]
+
+
+def test_cli_only(sample_csv, tmp_path, capsys):
+    output = tmp_path / "out.csv"
+    assert main([str(sample_csv), "-o", str(output), "--only", "counter"]) == 0
+    assert pd.read_csv(output)["pair"].tolist() == ["GBP_AUD", "EUR_AUD", "CAD_JPY"]
+    assert main([str(sample_csv), "--only", "range"]) == 1
+    assert "no trades with strat 'range'" in capsys.readouterr().err
+
+
+# Dates as they come out of spreadsheets
+
+from forex.trading_journal.journal_runner import pair_from_id, parse_start
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("2019-04-17 22:00:00", dt.datetime(2019, 4, 17, 22)),
+    ("2019-04-17T22:00:00", dt.datetime(2019, 4, 17, 22)),
+    ("17/04/2019 22:00:00", dt.datetime(2019, 4, 17, 22)),
+    ("17/04/2019 22:00", dt.datetime(2019, 4, 17, 22)),
+    ("15/04/25 19:11", dt.datetime(2025, 4, 15, 19, 11)),
+    (" 15/04/25 19:11:05 ", dt.datetime(2025, 4, 15, 19, 11, 5)),
+    # Excel date numbers: days since 30 Dec 1899, as text or as numbers
+    (45658, dt.datetime(2025, 1, 1)),
+    ("45945.53638", dt.datetime(2025, 10, 15, 12, 52, 23)),
+    (46030.20833, dt.datetime(2026, 1, 8, 5, 0)),
+    (dt.datetime(2019, 4, 17, 22), dt.datetime(2019, 4, 17, 22)),
+    (pd.Timestamp("2019-04-17 22:00"), dt.datetime(2019, 4, 17, 22)),
+])
+def test_parse_start(value, expected):
+    assert parse_start(value) == expected
+
+
+@pytest.mark.parametrize("value", ["17 April 2019", "", "12345", "123456.7", None,
+                                   True])
+def test_parse_start_rejects(value):
+    with pytest.raises(ValueError):
+        parse_start(value)
+
+
+def test_start_formats_and_year_check(tmp_path):
+    path = write_csv(tmp_path,
+                     "AUD_USD,D,15/04/25 19:11,long,0.71,0.69,0.73,,c\n"
+                     "AUD_USD,D,45945.53638,long,0.71,0.69,0.73,,c\n"
+                     "AUD_USD,D,26/08/0206 17:45:59,long,0.71,0.69,0.73,,c\n")
+    with pytest.raises(JournalError) as err:
+        load_journal(path)
+    message = str(err.value)
+    assert "row 4: start year 206 looks wrong" in message
+    assert "row 2" not in message and "row 3" not in message
+
+
+# Pairs taken from ids
+
+@pytest.mark.parametrize("trade_id,pair", [
+    ("AUDCAD 04SEP2025H8", "AUD_CAD"),
+    ("audcad 04SEP2025H8", "AUD_CAD"),
+    ("EUR_JPY 05SEP2025H8", "EUR_JPY"),
+    ("GBPUSD  12SEP2025H8", "GBP_USD"),
+    ("AUD_USD.bot", "AUD_USD"),
+    ("UK 10Y Gilt 29AUG2025", "UK"),
+    (None, None),
+    ("  ", None),
+])
+def test_pair_from_id(trade_id, pair):
+    assert pair_from_id(trade_id) == pair
+
+
+def test_pair_taken_from_id_without_pair_column(tmp_path):
+    path = write_csv(tmp_path,
+                     "AUDCAD 04SEP2025H8,H8,04/09/25 07:34,short,0.9008,0.90383,0.8955\n"
+                     "EUR_JPY 05SEP2025H8,H8,05/09/2025 14:12:00,short,172.679,173.375,171.416\n",
+                     header="id,timeframe,start,type,entry,SL,TP\n")
+    df = load_journal(path)
+    assert df["pair"].tolist() == ["AUD_CAD", "EUR_JPY"]
+    assert df["id"].tolist() == ["AUDCAD 04SEP2025H8", "EUR_JPY 05SEP2025H8"]
+
+
+def test_empty_pair_cells_taken_from_id(tmp_path):
+    path = write_csv(tmp_path,
+                     "GBP_USD,AUDCAD 04SEP2025H8,H8,04/09/25 07:34,short,0.9008,0.90383,0.8955\n"
+                     ",AUDCAD 04SEP2025H8,H8,04/09/25 07:34,short,0.9008,0.90383,0.8955\n",
+                     header="pair,id,timeframe,start,type,entry,SL,TP\n")
+    # a pair that's given is kept, even if the id says otherwise
+    assert load_journal(path)["pair"].tolist() == ["GBP_USD", "AUD_CAD"]
+
+
+def test_pair_from_id_problems_name_the_id(tmp_path):
+    path = write_csv(tmp_path,
+                     "UK 10Y Gilt 29AUG2025,D,29/08/25 10:00,long,90.1,89.5,91.0\n",
+                     header="id,timeframe,start,type,entry,SL,TP\n")
+    with pytest.raises(JournalError,
+                       match=r"row 2: pair must look like AUD_USD, got 'UK' "
+                             r"\(taken from id 'UK 10Y Gilt 29AUG2025'\)"):
+        load_journal(path)
+
+
+def test_no_pair_and_no_id(tmp_path):
+    path = write_csv(tmp_path, "D,2019-04-17 22:00:00,short,0.7,0.72,0.69\n",
+                     header="timeframe,start,type,entry,SL,TP\n")
+    with pytest.raises(JournalError,
+                       match=r"missing column\(s\): pair \(or an id that starts with it\)"):
+        load_journal(path)
+
+
+# Checking a journal without running it
+
+from forex.trading_journal.journal_runner import (_date_in_id, check_journal,
+                                                  format_problems)
+
+
+@pytest.mark.parametrize("trade_id,expected", [
+    ("AUD_USD 15APR2025H8", (dt.datetime(2025, 4, 15), "15APR2025")),
+    ("EUR_AUD 4DEC2018D", (dt.datetime(2018, 12, 4), "4DEC2018")),
+    ("GBP_USD 03SEPT2025H8", (dt.datetime(2025, 9, 3), "03SEPT2025")),
+    ("EUR_JPY 03SSEP2025H8", (None, "03SSEP2025")),
+    ("EUR_JPY 31FEB2025H8", (None, "31FEB2025")),
+    ("AUD_USD.bot", (None, None)),
+    (None, (None, None)),
+])
+def test_date_in_id(trade_id, expected):
+    assert _date_in_id(trade_id) == expected
+
+
+DATED = "id,pair,timeframe,start,end,type,entry,SL,TP\n"
+
+
+def check_rows(tmp_path, body, **kwargs):
+    return check_journal(write_csv(tmp_path, body, header=DATED), **kwargs)
+
+
+def problems_of(problems):
+    return [(r.row, r.column, r.level, r.problem) for r in problems.itertuples()]
+
+
+def test_check_clean_journal(tmp_path):
+    problems = check_rows(tmp_path,
+        "AUD_USD 15APR2025H8,AUD_USD,H8,15/04/25 19:11,16/04/25 10:00,short,0.63441,0.6413,0.62455\n"
+        # a daily candle opening the evening before belongs to the id's day
+        "EUR_AUD 04DEC2018D,EUR_AUD,D,2018-12-03 22:00:00,,long,1.54334,1.53398,1.55752\n")
+    assert problems.empty and problems.attrs["trades"] == 2
+    assert format_problems(problems) == "No problems found in 2 trades."
+
+
+def test_check_date_warnings(tmp_path):
+    problems = check_rows(tmp_path,
+        "EUR_AUD 06OCT2025H8,EUR_AUD,H8,07/10/25 13:49,08/10/25 14:01,short,1.77,1.78,1.75\n"
+        "USDSGD 05JAN2026H8,USD_SGD,H8,46030.20833,,short,1.29,1.30,1.27\n"
+        "EUR_JPY 03SSEP2025H8,EUR_JPY,H8,03/09/25 17:11,,short,172.6,173.0,171.7\n"
+        "USD_CHF 10OCT2025H8,USD_CHF,H8,10/10/25 09:00,10/10//2025 13:00:00,short,0.80,0.81,0.79\n"
+        "CADSGD 01APR2026H8,CAD_SGD,H8,01/04/2026 23:13,03/03/2026 13:29,short,0.92,0.93,0.91\n"
+        "AUD_USD 12APR2025H8,AUD_USD,H8,12/04/25 10:00,,short,0.63,0.64,0.62\n"
+        "AUD_USD 15APR2099H8,AUD_USD,H8,15/04/2026 10:00,01/01/1899 10:00,short,0.63,0.64,0.62\n")
+    assert problems_of(problems) == [
+        (2, "start", "warning", "start (07/10/2025) is 1 day after the date in the id (06OCT2025)"),
+        (3, "start", "warning", "start (08/01/2026) is 3 days after the date in the id (05JAN2026)"),
+        (4, "id", "warning", "the date in the id (03SSEP2025) isn't a valid date"),
+        (5, "end", "warning", "end isn't a date and time, got '10/10//2025 13:00:00'"),
+        (6, "end", "warning", "end (03/03/2026 13:29) is before start (01/04/2026 23:13)"),
+        (7, "start", "warning", "start (Sat 12/04/2025 10:00) is when the market is closed"),
+        (8, "start", "warning", "start (15/04/2026) is 26663 days before the date in the id (15APR2099)"),
+        (8, "end", "warning", "end year 1899 looks wrong, got '01/01/1899 10:00'"),
+    ]
+    assert set(problems["level"]) == {"warning"}
+    assert problems.loc[0, "value"] == "07/10/25 13:49"
+
+
+def test_check_future_start(tmp_path):
+    soon = (dt.datetime.now() + dt.timedelta(days=3)).replace(hour=12)
+    soon += dt.timedelta(days=(0 - soon.weekday()) % 7)   # a Monday
+    problems = check_rows(tmp_path,
+        f"AUD_USD x,AUD_USD,H8,{soon:%d/%m/%Y %H:%M},,short,0.63,0.64,0.62\n")
+    assert [p for p in problems["problem"]] == [
+        f"start ({soon:%d/%m/%Y %H:%M}) is in the future"]
+
+
+def test_check_lists_errors_and_warnings_together(tmp_path):
+    problems = check_rows(tmp_path,
+        "ZARJPY 26AUG2026H8,,H8,26/08/0206 17:45:59,,short,8.5,8.6,8.3\n"
+        "UK 10Y Gilt 29AUG2025,,D,29/08/25 10:00,,long,90.1,89.5,91.0\n"
+        "EUR_AUD 06OCT2025H8,EUR_AUD,H8,07/10/25 13:49,,short,1.77,1.78,1.75\n")
+    assert problems_of(problems) == [
+        (2, "start", "error", "start year 206 looks wrong, got '26/08/0206 17:45:59'"),
+        (3, "pair", "error", "pair must look like AUD_USD, got 'UK' (taken from id 'UK 10Y Gilt 29AUG2025')"),
+        (4, "start", "warning", "start (07/10/2025) is 1 day after the date in the id (06OCT2025)"),
+    ]
+    text = format_problems(problems)
+    assert text.splitlines()[0] == "2 errors and 1 warning in 3 of 3 trades:"
+    assert "    2  ZARJPY 26AUG2026H8     error    start year 206" in text
+
+
+def test_warnings_do_not_stop_a_run(tmp_path):
+    path = write_csv(tmp_path,
+        "EUR_AUD 06OCT2025H8,EUR_AUD,H8,07/10/25 13:49,,short,1.77,1.78,1.75\n",
+        header=DATED)
+    assert len(load_journal(path)) == 1
+
+
+def test_check_with_only(tmp_path):
+    path = write_csv(tmp_path,
+        "a,AUD_USD x,AUD_USD,H8,26/08/0206 17:45:59,short,0.63,0.64,0.62\n"
+        "b,EUR_AUD 06OCT2025H8,EUR_AUD,H8,07/10/25 13:49,short,1.77,1.78,1.75\n",
+        header="strategy,id,pair,timeframe,start,type,entry,SL,TP\n")
+    problems = check_journal(path, only="b")
+    assert problems["row"].tolist() == [3] and problems.attrs["trades"] == 1
+
+
+# --check on the command line: no prices, no token
+
+@pytest.fixture
+def no_api(monkeypatch):
+    def fail(*args, **kwargs):
+        raise AssertionError("--check must not call the API")
+    monkeypatch.setattr(runner.Connect, "query", fail)
+    monkeypatch.delenv("TOKEN", raising=False)
+
+
+def test_cli_check(tmp_path, capsys, no_api):
+    path = write_csv(tmp_path,
+        "ZARJPY 26AUG2026H8,ZAR_JPY,H8,26/08/0206 17:45:59,,short,8.5,8.6,8.3\n"
+        "EUR_AUD 06OCT2025H8,EUR_AUD,H8,07/10/25 13:49,,short,1.77,1.78,1.75\n",
+        header=DATED)
+    output = tmp_path / "problems.csv"
+    assert main([str(path), "--check", "-o", str(output)]) == 1   # an error
+    printed = capsys.readouterr().out
+    assert "1 error and 1 warning in 2 of 2 trades:" in printed
+    assert "start year 206 looks wrong" in printed
+    saved = pd.read_csv(output)
+    assert list(saved.columns) == runner.PROBLEM_COLUMNS and len(saved) == 2
+
+
+def test_cli_check_only_warnings(tmp_path, capsys, no_api):
+    path = write_csv(tmp_path,
+        "EUR_AUD 06OCT2025H8,EUR_AUD,H8,07/10/25 13:49,,short,1.77,1.78,1.75\n",
+        header=DATED)
+    assert main([str(path), "--check"]) == 0
+    assert "0 errors and 1 warning" in capsys.readouterr().out
+
+
+def test_cli_run_stops_on_errors_and_notes_warnings(tmp_path, capsys, no_api):
+    path = write_csv(tmp_path,
+        "ZARJPY 26AUG2026H8,ZAR_JPY,H8,26/08/0206 17:45:59,,short,8.5,8.6,8.3\n",
+        header=DATED)
+    assert main([str(path)]) == 1
+    err = capsys.readouterr().err
+    assert "some trades can't be run" in err and "start year 206" in err
+
+
+def test_cli_run_notes_warnings(sample_csv, tmp_path, capsys):
+    df = pd.read_csv(sample_csv)
+    df.loc[0, "id"] = "GBP_AUD 15OCT2018H12"   # 4 days after its start
+    df.to_csv(sample_csv, index=False)
+    assert main([str(sample_csv), "-o", str(tmp_path / "out.csv")]) == 0
+    assert ("note: 1 warning about dates in the journal; list them with --check"
+            in capsys.readouterr().err)
+
+
+# Time zones: journals in UK time by default, UTC as an option
+
+from zoneinfo import ZoneInfo
+
+from forex.trading_journal.journal_runner import from_utc, to_utc
+
+UK = ZoneInfo("Europe/London")
+
+
+def test_default_time_zone_is_uk():
+    from forex.params import tjournal_params
+
+    assert tjournal_params.__dataclass_fields__["timezone"].default == "Europe/London"
+
+
+@pytest.mark.parametrize("local,utc", [
+    (dt.datetime(2025, 8, 12, 13, 30), dt.datetime(2025, 8, 12, 12, 30)),   # BST
+    (dt.datetime(2025, 1, 15, 10, 0), dt.datetime(2025, 1, 15, 10, 0)),     # GMT
+    # clocks go back on 26/10/2025: 01:30 happens twice, read the first
+    (dt.datetime(2025, 10, 26, 1, 30), dt.datetime(2025, 10, 26, 0, 30)),
+])
+def test_to_utc_and_back(local, utc):
+    assert to_utc(local, UK) == utc
+    assert from_utc(utc, UK) == local
+    assert to_utc(local, ZoneInfo("UTC")) == local
+
+
+def test_to_utc_rejects_skipped_time():
+    # clocks go forward on 30/03/2025: 01:00-02:00 doesn't exist
+    with pytest.raises(ValueError, match="doesn't exist in Europe/London"):
+        to_utc(dt.datetime(2025, 3, 30, 1, 30), UK)
+
+
+TZ_HEADER = "id,pair,timeframe,start,type,entry,SL,TP\n"
+
+
+def test_load_keeps_start_and_adds_utc(tmp_path):
+    path = write_csv(tmp_path, "t1,AUD_USD,H8,12/08/2025 13:30,long,0.71,0.69,0.73\n",
+                     header=TZ_HEADER)
+    df = load_journal(path, timezone="Europe/London")
+    assert df.loc[0, "start"] == dt.datetime(2025, 8, 12, 13, 30)
+    assert df.loc[0, "start_utc"] == dt.datetime(2025, 8, 12, 12, 30)
+    assert df.attrs["timezone"] == "Europe/London"
+    assert load_journal(path, timezone="UTC").loc[0, "start_utc"] == \
+        dt.datetime(2025, 8, 12, 13, 30)
+
+
+def test_check_time_zone_problems(tmp_path):
+    path = write_csv(tmp_path,
+        # skipped when the clocks went forward: an error
+        "t1,AUD_USD,H8,30/03/2025 01:30,long,0.71,0.69,0.73\n"
+        # 21:00 in August is an H8 open in UTC: copied from a UTC chart?
+        "t2,AUD_USD,H8,12/08/2025 21:00,long,0.71,0.69,0.73\n"
+        # in winter UK time is UTC: nothing to report
+        "t3,AUD_USD,H8,10/12/2025 22:00,long,0.71,0.69,0.73\n"
+        # minutes set: a clock time, not a chart time
+        "t4,AUD_USD,H8,12/08/2025 21:07,long,0.71,0.69,0.73\n"
+        # an H1 candle opens every hour: no signal
+        "t5,AUD_USD,H1,12/08/2025 14:00,long,0.71,0.69,0.73\n",
+        header=TZ_HEADER)
+    problems = check_journal(path, timezone="Europe/London")
+    assert problems_of(problems) == [
+        (2, "start", "error", "start 30/03/2025 01:30 doesn't exist in Europe/London: "
+                              "the clocks went forward then"),
+        (3, "start", "warning", "start (12/08/2025 21:00) is exactly when a H8 candle "
+                                "opens in UTC: if it was copied from a chart showing "
+                                "UTC, write it in Europe/London time"),
+    ]
+    assert problems.attrs["timezone"] == "Europe/London"
+    # with a UTC journal, neither applies; 01:30 on a Sunday is just closed
+    assert problems_of(check_journal(path, timezone="UTC")) == [
+        (2, "start", "warning", "start (Sun 30/03/2025 01:30) is when the market is closed"),
+    ]
+
+
+def test_unknown_time_zone(tmp_path):
+    path = write_csv(tmp_path, "t1,AUD_USD,H8,12/08/2025 13:30,long,0.71,0.69,0.73\n",
+                     header=TZ_HEADER)
+    with pytest.raises(JournalError, match="unknown time zone 'Mars/Olympus'"):
+        check_journal(path, timezone="Mars/Olympus")
+
+
+H8_AUG = candles([
+    (0.7100, 0.7120, 0.7090, 0.7110),   # 12 Aug 05:00 UTC: reaches the entry
+    FLAT,                               # 12 Aug 13:00 UTC
+    (0.7200, 0.7310, 0.7190, 0.7300),   # 12 Aug 21:00 UTC: TP, not the entry
+    FLAT, FLAT, FLAT,
+], start=dt.datetime(2025, 8, 12, 5), step=dt.timedelta(hours=8), granularity="H8")
+
+
+@pytest.mark.parametrize("zone,expected", [
+    # 13:30 UK (BST) is 12:30 UTC: inside the 05:00 UTC candle
+    ("Europe/London", (True, "TP", dt.datetime(2025, 8, 12, 6, 0),
+                       dt.datetime(2025, 8, 12, 22, 0))),
+    # 13:30 UTC is inside the 13:00 UTC candle, after the entry was reached
+    ("UTC", (False, "not_entered", None, None)),
+])
+def test_run_in_uk_time_or_utc(tmp_path, zone, expected):
+    path = write_csv(tmp_path, "t1,AUD_USD,H8,12/08/2025 13:30,long,0.7100,0.6900,0.7300\n",
+                     header=TZ_HEADER)
+    r = run_journal(path, timezone=zone, fetcher=offline_fetcher(H8_AUG))
+    row = r.iloc[0]
+    times = [None if pd.isna(t) else t for t in (row["entry_time"], row["exit_time"])]
+    # result times are in the journal's time zone
+    assert (row["entered"], row["exit_reason"], *times) == expected
+    assert row["start"] == dt.datetime(2025, 8, 12, 13, 30)
+    assert "start_utc" not in r.columns and r.attrs["timezone"] == zone
+
+
+def test_cli_time_zone(tmp_path, capsys, no_api):
+    path = write_csv(tmp_path, "t1,AUD_USD,H8,30/03/2025 01:30,long,0.71,0.69,0.73\n",
+                     header=TZ_HEADER)
+    assert main([str(path), "--check", "--timezone", "UTC"]) == 0
+    assert main([str(path), "--check", "--timezone", "Europe/London"]) == 1
+    assert "doesn't exist in Europe/London" in capsys.readouterr().out
+    assert main([str(path), "--timezone", "Mars/Olympus"]) == 1
+    assert "unknown time zone 'Mars/Olympus'" in capsys.readouterr().err
+
+
+def test_cli_says_which_time_zone(sample_csv, tmp_path, capsys):
+    assert main([str(sample_csv), "-o", str(tmp_path / "out.csv"),
+                 "--timezone", "UTC"]) == 0
+    assert "Times are UTC time." in capsys.readouterr().out

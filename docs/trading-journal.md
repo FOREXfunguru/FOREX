@@ -15,7 +15,7 @@ CAD_JPY 24APR2007D,CAD_JPY,D,2007-04-23 22:00:00,short,105.293,106.04,,1.5,count
 From the command line, with your token in `TOKEN`:
 
 ```bash
-uv run forex-journal trades.csv -o results.csv --by strat
+uv run forex-journal trades.csv -o results.csv --by strat --timezone UTC
 ```
 ```
          trades  entered  TP  SL  timeout  open  not_entered  win_rate  profitable   pips
@@ -23,15 +23,17 @@ strat
 cont          1        1   1   0        0     0            0    100.00           1  444.0
 counter       3        3   2   1        0     0            0     66.67           2  275.0
 
-Results written to results.csv
+Times are UTC time. Results written to results.csv
 ```
+
+The times in this example were copied from a chart showing UTC, hence `--timezone UTC`. Journals are read in UK time by default: see [Time zones](#time-zones).
 
 Or from Python:
 
 ```python
 from forex.trading_journal.journal_runner import run_journal, summarise
 
-results = run_journal("trades.csv", output="results.csv")
+results = run_journal("trades.csv", output="results.csv", timezone="UTC")
 summarise(results, by="strat")
 ```
 
@@ -40,15 +42,49 @@ summarise(results, by="strat")
 | Column | Required | Notes |
 |---|---|---|
 | `id` | no | your name for the trade, kept as is. A trade without one gets `<pair> <YYYYMMDD>` |
-| `pair` | yes | OANDA notation, e.g. `AUD_USD` |
+| `pair` | yes, or an `id` | OANDA notation, e.g. `AUD_USD`. Without a `pair` column, or where a cell is empty, it's taken from the start of the `id`, adding the underscore if it's missing: `EURCAD 04SEP2025H8` gives `EUR_CAD` |
 | `timeframe` | yes | `D` or `H<hours>`, e.g. `H4` |
-| `start` | yes | e.g. `2019-04-17 22:00:00`. A time inside a candle is moved to that candle's open |
+| `start` | yes | in your journal's time zone: UK time unless you say otherwise (see [Time zones](#time-zones)). Any of `2019-04-17 22:00:00`, `17/04/2019 22:00:00`, `17/04/2019 22:00`, `15/04/25 19:11` (day first), or an Excel date number such as `45945.53638`. A time inside a candle is moved to that candle's open |
 | `type` | yes | `long` or `short` |
 | `entry`, `SL` | yes | prices |
 | `TP`, `RR` | at least one | the other is calculated |
 | anything else | no | kept as is, e.g. `strat`, `SR`, notes |
 
 Empty cells and `n.a.` count as missing. Every row is checked before anything is downloaded, and all problems are reported together, by spreadsheet row, for example `row 3: SL must be below the entry for a long trade`.
+
+Excel date numbers end up in a CSV when the date column isn't formatted as a date before exporting. They're read correctly, but formatting the column as `dd/mm/yyyy hh:mm:ss` keeps the CSV readable.
+
+### Check a journal first
+
+`--check` checks the journal without running it: it lists every row with a problem, downloads no prices and needs no token.
+
+```bash
+uv run forex-journal trades.csv --check
+```
+```
+1 error and 2 warnings in 3 of 4 trades:
+
+  row  id                   level    problem
+    3  EUR_AUD 06OCT2025H8  warning  start (07/10/2025) is 1 day after the date in the id (06OCT2025)
+    4  USD_CHF 10OCT2025H8  warning  end isn't a date and time, got '10/10//2025 13:00:00'
+    5  AUD_USD 26AUG2025H8  error    start year 205 looks wrong, got '26/08/0205 17:45:59'
+```
+
+`row` is the row number in your spreadsheet.
+
+- **Errors** stop a trade being run: a missing or invalid pair, timeframe, type or price; a `start` that isn't a date, has an implausible year, or doesn't exist in the journal's time zone (the hour skipped when the clocks go forward).
+- **Warnings** point at dates that look wrong but don't stop a run:
+  - `start` doesn't match the date written in the `id` (a daily trade starting the evening before, such as 22:00 on the 3rd for an id dated the 4th, is fine);
+  - the date in the `id` isn't a valid date;
+  - `start` is in the future, or when the market is closed (Friday from 23:00, Saturday, Sunday until 20:00);
+  - `end`, if the journal has one, isn't a date, has an implausible year, or is before `start`. The runner doesn't use `end`;
+  - in a journal that isn't in UTC, a summer `start` that's exactly when a candle opens in UTC: it was probably copied from a chart showing UTC (see [Time zones](#time-zones)).
+
+`--check` exits with code 1 if there are errors, so it can be used in scripts. Add `-o problems.csv` to save the list (row, id, column, value, level, problem) next to your journal, and `--only` to check one strategy.
+
+A normal run checks the journal the same way first. It stops if there are errors, and prints a one-line note if there are warnings.
+
+In Python, `check_journal("trades.csv")` returns the list as a DataFrame, and `format_problems()` prints it as above.
 
 ### Results
 
@@ -57,20 +93,55 @@ The results file is your journal, with `id` and `pair` as its first two columns,
 | Column | Meaning |
 |---|---|
 | `entered` | whether the entry price was reached within `--expires` candles (2) of `start` |
-| `entry_time` | open time of the candle where the entry was reached |
+| `entry_time` | open time of the candle where the entry was reached, in the journal's time zone |
 | `exit_reason` | `TP`, `SL`, `timeout` (neither hit within `--max-candles`, 30), `open` (still running), `not_entered`, or `pending` (started too recently to tell) |
 | `exit_price` | the TP or SL price, or the last close on `timeout` |
-| `exit_time` | open time of the candle where the trade ended |
+| `exit_time` | open time of the candle where the trade ended, in the journal's time zone |
 | `pips` | profit, or loss if negative |
 | `both_hit` | whether one candle touched both the SL and the TP |
 
 Times are candle open times, not the exact moment the price crossed.
 
+### Time zones
+
+OANDA's candles are in UTC. Journal times are read in **UK time** (`Europe/London`) by default, and converted to UTC before they're matched with candles:
+
+- **BST and GMT are handled automatically.** In summer, 13:30 in the journal is 12:30 UTC; in winter it's 13:30 UTC.
+- **Result times are given back in the journal's time zone:** `entry_time` and `exit_time` are in UK time, like your `start`. The command line prints which time zone it used.
+- **For a journal written in UTC,** run it with `--timezone UTC` (`timezone="UTC"` in Python). Any other IANA name works too, such as `Europe/Madrid`.
+- **To change the default** for all journals, set `tjournal_params.timezone` (see [Configuration](configuration.md)).
+
+**Clock changes.** A time in the hour skipped when the clocks go forward (late March) doesn't exist, so `--check` reports it as an error. A time in the hour repeated when they go back (late October) is read as its first occurrence. Both fall early on a Sunday, when the market is closed.
+
+**Times copied from a chart.** If your journal is in UK time but a `start` was copied from a chart showing UTC, it's an hour out in summer. `--check` warns when a summer `start` is exactly when a candle opens in UTC (for example 21:00 or 05:00 for H8 in August), since that's what a time copied from the chart looks like. For timeframes under 4 hours this isn't reported, because candles open every hour or two.
+
+When the candles open: OANDA aligns candles to 17:00 New York time. In UTC, H8 candles therefore open at 21:00, 05:00 and 13:00 from mid-March to early November, and at 22:00, 06:00 and 14:00 the rest of the year.
+
 How trades are replayed:
 
 - **Only candles from the entry onwards count.** A TP or SL touched before the entry was reached is ignored.
 - **When one candle touches both the SL and the TP**, smaller candles are checked to see which came first (`H1` for daily trades, `M15` for `H4`), and `both_hit` is set. If a smaller candle touches both too, the SL is assumed to have come first.
-- **`--strategy`** chooses how the SL is managed while the trade is open: `fixed` (the default) never moves it; `unaware`, `aware`, `breakeven`, `tracking` and `trackingaware` are the [trade-management strategies](#trade-management-strategies) below.
+- **`--strategy`** chooses how the SL is managed while the trade is open: `fixed` (the default) never moves it; `unaware`, `aware`, `breakeven`, `tracking` and `trackingaware` are the [trade-management strategies](#trade-management-strategies) below. It isn't your journal's own strategy column: to pick trades by that, use `--only`.
+
+### Analyse one strategy
+
+To run only the trades of one of your strategies, give its label with `--only`:
+
+```bash
+uv run forex-journal trades.csv --only counter
+```
+
+```python
+results = run_journal("trades.csv", only="counter")
+```
+
+- **The label** is looked up in the `strategy` column, or `strat` if there's no `strategy` column. Use `--strategy-column NAME` (`strategy_column=` in Python) for another column.
+- **Matching ignores case and surrounding spaces,** so `--only breakout` also selects `Breakout` and ` BREAKOUT `.
+- **Only the selected trades are checked.** Problems in other strategies' rows don't stop the run, and any reported problem still gives its row number in your file.
+- **An unknown label** is reported together with the labels the column does have.
+- **In Python, `only` also takes a list,** such as `only=["breakout", "continuation"]`.
+
+The results file and the summary then contain just those trades.
 
 ### Fewer API calls
 

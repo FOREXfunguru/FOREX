@@ -5,6 +5,41 @@ from typing import Tuple
 from datetime import datetime, timedelta
 
 
+# OANDA instruments whose pip isn't what pip_location's rule gives (0.01 for
+# pairs with JPY, 0.0001 for everything else). A pip is 10 ** location. Taken
+# from OANDA's account instruments list (pipLocation), checked on 2026-11-29.
+PIP_LOCATION_EXCEPTIONS = {
+    # currencies
+    "HKD_JPY": -4,
+    "USD_THB": -2, "USD_HUF": -2, "EUR_HUF": -2,
+    # metals
+    "XAU_AUD": -2, "XAU_CAD": -2, "XAU_CHF": -2, "XAU_EUR": -2, "XAU_GBP": -2,
+    "XAU_HKD": -2, "XAU_NZD": -2, "XAU_SGD": -2, "XAU_USD": -2, "XAU_XAG": -2,
+    "XAU_JPY": 1, "XAG_JPY": 0, "XPD_USD": -2, "XPT_USD": -2,
+}
+
+
+def pip_location(pair: str) -> int:
+    """The power of ten of one pip for an OANDA instrument, as OANDA defines
+    it: -4 for most pairs (a pip is 0.0001); -2 for JPY pairs (except
+    HKD_JPY) and for USD_THB, USD_HUF and EUR_HUF (a pip is 0.01). Some
+    metals differ again: see PIP_LOCATION_EXCEPTIONS.
+
+    Raises:
+        ValueError: if pair isn't two codes joined by '_', e.g. AUD_USD
+    """
+    if pair in PIP_LOCATION_EXCEPTIONS:
+        return PIP_LOCATION_EXCEPTIONS[pair]
+    first, second = pair.split("_")
+    return -2 if "JPY" in (first, second) else -4
+
+
+def pip_size(pair: str) -> float:
+    """The size of one pip for an OANDA instrument, e.g. 0.0001 for AUD_USD
+    and 0.01 for USD_JPY or USD_THB."""
+    return 10.0 ** pip_location(pair)
+
+
 def try_parsing_date(date_string) -> datetime:
     """Function to parse a string that can be formatted in
     different datetime formats
@@ -35,12 +70,7 @@ def calculate_pips(pair: str, price: float) -> float:
     Returns:
         Number of pips
     '''
-    pips = None
-    (first, second) = pair.split("_")
-    if first == 'JPY' or second == 'JPY':
-        pips = price * 100
-    else:
-        pips = price * 10000
+    pips = price * 10 ** -pip_location(pair)
 
     return '%.1f' % pips
 
@@ -57,18 +87,10 @@ def add_pips2price(pair: str, price: float, pips: int) -> float:
     Returns:
         New price
     '''
-    (first, second) = pair.split("_")
-    round_number = None
-    divisor = None
-    if first == 'JPY' or second == 'JPY':
-        round_number = 2
-        divisor = 100
-    else:
-        round_number = 4
-        divisor = 10000
-    price = round(price, round_number)
+    location = pip_location(pair)
+    price = round(price, -location)
 
-    iprice = price + (pips / divisor)
+    iprice = price + (pips / 10 ** -location)
 
     return iprice
 
@@ -85,18 +107,10 @@ def substract_pips2price(pair: str, price: float, pips: int) -> float:
     Returns:
         New price
     '''
-    (first, second) = pair.split("_")
-    round_number = None
-    divisor = None
-    if first == 'JPY' or second == 'JPY':
-        round_number = 2
-        divisor = 100
-    else:
-        round_number = 4
-        divisor = 10000
-    price = round(price, round_number)
+    location = pip_location(pair)
+    price = round(price, -location)
 
-    dprice = price - (pips / divisor)
+    dprice = price - (pips / 10 ** -location)
 
     return dprice
 
