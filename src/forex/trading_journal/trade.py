@@ -29,6 +29,13 @@ def _is_missing(value) -> bool:
     return value is None or (isinstance(value, float) and math.isnan(value))
 
 
+def _covers(minutes, cl, tolerance: float = 1e-9) -> bool:
+    """True if 1-minute candles account for candle 'cl': their lowest low and
+    highest high are the candle's own. Otherwise minutes are missing."""
+    return (min(m.l for m in minutes) <= cl.l + tolerance
+            and max(m.h for m in minutes) >= cl.h - tolerance)
+
+
 class Trade:
     """This is an abstract class represents a Trade.
 
@@ -123,6 +130,10 @@ class Trade:
         self.entered = False
         # the date the entry was reached: run() replays from here
         self.entry_date = None
+        # with minute data: the open time of the candle where the entry was
+        # reached, and that candle's minutes from the fill on
+        self.entry_candle_time = None
+        self.entry_minutes = None
         for d in gen_datelist(start=self.start, timeframe=self.timeframe):
             if d.weekday() == 5:
                 continue
@@ -141,11 +152,19 @@ class Trade:
                 if cl is None:
                     count -= 1
                     continue
-            if check_candle_overlap(cl, self.entry.price):
+            if check_candle_overlap(cl, self.entry.price, self._side("entry")):
+                fill = self._minute_fill(cl)
+                if fill is False:
+                    # the candle's range reaches the entry, but none of its
+                    # minutes does
+                    continue
                 t_logger.info("Trade entered")
                 self.entered = True
                 self.entry_date = d
-                if connect is True:
+                self.entry_candle_time = cl.time
+                if fill is not None:
+                    self.entry_time = fill.isoformat()
+                elif connect is True:
                     try:
                         entry_time = self.entry.get_cross_time(
                             candle=cl, granularity=trade_params.granularity
@@ -158,6 +177,44 @@ class Trade:
                 else:
                     self.entry_time = cl.time.isoformat()
                 break
+
+    def _side(self, action: str) -> str:
+        """The prices the entry ('entry') or the SL and TP ('exit') are
+        checked on: "mid", unless self.prices is "bidask". Then a long
+        trade enters on the ask and exits on the bid, a short the reverse,
+        as orders are filled."""
+        if getattr(self, "prices", "mid") != "bidask":
+            return "mid"
+        buying = (self.type == "long") == (action == "entry")
+        return "ask" if buying else "bid"
+
+    def _minute_fill(self, cl):
+        """When the entry was reached inside candle 'cl', from its 1-minute
+        candles.
+
+        The minutes come from self.minute_candles, an optional function
+        (trade, candle) -> list of 1-minute candles in that candle, or None.
+        The fill is the first minute in the candle that reaches the entry,
+        even if it's before the trade's start time: journals often record a
+        trade just after it filled.
+
+        Returns:
+            the open time of the first minute that reaches the entry (and
+            keeps the minutes from there in self.entry_minutes, so that an SL
+            or TP touched earlier in the candle doesn't count); False if no
+            minute reaches it; None without minute data
+        """
+        get = getattr(self, "minute_candles", None)
+        minutes = get(self, cl) if get else None
+        if not minutes or not _covers(minutes, cl):
+            # no minute data, or gaps in it (OANDA's oldest minute data
+            # misses hours): judge the whole candle, as without minutes
+            return None
+        for i, m in enumerate(minutes):
+            if check_candle_overlap(m, self.entry.price, self._side("entry")):
+                self.entry_minutes = minutes[i:]
+                return m.time
+        return False
 
     def is_entry_onrsi(self) -> bool:
         """Function to check if self.start is on RSI.

@@ -105,7 +105,8 @@ def fake_api(monkeypatch, latest=dt.datetime(2030, 1, 1)):
     'latest'. Returns the list of (start, count) it was asked for."""
     asked = []
 
-    def fake_query(self, start, end=None, count=None, raise_errors=False):
+    def fake_query(self, start, end=None, count=None, raise_errors=False,
+                   price="M"):
         assert end is None and count, "only start + count is used"
         assert raise_errors, "bulk downloads must ask for errors to be raised"
         asked.append((start, count))
@@ -180,11 +181,16 @@ def candles(rows, start=START, step=dt.timedelta(days=1), granularity="D"):
 
 
 def offline_fetcher(*clists):
-    """A fetcher that already holds 'clists' and won't call the API"""
+    """A fetcher that already holds 'clists' and won't call the API. Pairs
+    given no 1-minute candles get none, so whole candles are used."""
     fetcher = CandleFetcher()
     for clist in clists:
         fetcher.add(clist, start=dt.datetime(2000, 1, 1),
                     end=dt.datetime(2030, 1, 1))
+    for pair in {c.instrument for c in clists}:
+        if not any(c.instrument == pair and c.granularity == "M1" for c in clists):
+            fetcher.add(CandleList(instrument=pair, granularity="M1"),
+                        start=dt.datetime(2000, 1, 1), end=dt.datetime(2030, 1, 1))
     return fetcher
 
 
@@ -296,6 +302,8 @@ def test_open_and_pending_trades(tmp_path):
     recent = candles([(0.7100, 0.7120, 0.7090, 0.7110), FLAT], start=today
                      - dt.timedelta(days=1))
     fetcher.add(recent, start=dt.datetime(2000, 1, 1), end=fetcher.now)
+    fetcher.add(CandleList(instrument="AUD_USD", granularity="M1"),
+                start=dt.datetime(2000, 1, 1), end=fetcher.now)
     body = (f"AUD_USD,D,{recent.candles[0].time},long,0.7100,0.6900,0.7300,,c\n"
             f"AUD_USD,D,{recent.candles[1].time},long,0.7000,0.6900,0.7300,,c\n")
     results = run_rows(tmp_path, body, fetcher)
@@ -322,8 +330,9 @@ def test_sample_journal(sample_csv, strategy, expected):
     fetcher = CandleFetcher()
     results = run_journal(sample_csv, strategy=strategy, fetcher=fetcher)
     assert list(zip(results["exit_reason"], results["pips"])) == expected
-    # 4 trades on 4 pairs: 1 request per pair and timeframe
-    assert fetcher.requests == (4 if strategy == "fixed" else 8)
+    # 4 trades on 4 pairs: 1 request per pair and timeframe, plus 1 per
+    # trade for the 1-minute candles of its entry candle
+    assert fetcher.requests == (4 if strategy == "fixed" else 8) + 4
 
 
 def test_summarise_by_strat(sample_csv):
@@ -376,7 +385,8 @@ def test_cli_reports_bad_journal(tmp_path, capsys):
 def test_download_errors_are_raised(tmp_path, monkeypatch, capsys):
     from forex.api.oanda.connect import OandaAPIError
 
-    def failing_query(self, start, end=None, count=None, raise_errors=False):
+    def failing_query(self, start, end=None, count=None, raise_errors=False,
+                      price="M"):
         assert raise_errors, "bulk downloads must ask for errors to be raised"
         raise OandaAPIError("OANDA returned HTTP 400")
 
@@ -858,4 +868,205 @@ def test_cli_time_zone(tmp_path, capsys, no_api):
 def test_cli_says_which_time_zone(sample_csv, tmp_path, capsys):
     assert main([str(sample_csv), "-o", str(tmp_path / "out.csv"),
                  "--timezone", "UTC"]) == 0
-    assert "Times are UTC time." in capsys.readouterr().out
+    assert "Times are UTC time; prices are mid." in capsys.readouterr().out
+
+
+# Judging the start and entry candles minute by minute
+
+def minute_candles(*rows, pair="CAD_SGD"):
+    """1-minute candles from (time, low, high)"""
+    return CandleList(instrument=pair, granularity="M1", candles=[
+        Candle(time=t.isoformat(), o=low, h=high, l=low, c=high)
+        for t, low, high in rows])
+
+
+def h8_candles(rows, pair="CAD_SGD"):
+    """H8 candles from 26/11/2025 14:00 UTC, from (low, high)"""
+    start = dt.datetime(2025, 11, 26, 14)
+    return CandleList(instrument=pair, granularity="H8", candles=[
+        Candle(time=(start + dt.timedelta(hours=8 * i)).isoformat(),
+               o=low, h=high, l=low, c=high) for i, (low, high) in enumerate(rows)])
+
+
+T = lambda day, hour, minute=0: dt.datetime(2025, 11, day, hour, minute)
+# long CAD_SGD: entry 0.9240, SL 0.9216, TP 0.9288
+CAD = "c,CAD_SGD,H8,{start},long,0.9240,0.9216,0.9288\n"
+CAD_HEADER = "id,pair,timeframe,start,type,entry,SL,TP\n"
+H8 = h8_candles([(0.9215, 0.9250),     # 26/11 14:00: dips to the SL
+                 (0.9235, 0.9260),     # 26/11 22:00
+                 (0.9255, 0.9290),     # 27/11 06:00: reaches the TP
+                 (0.9255, 0.9270)])
+
+
+def run_minutes(tmp_path, start, *clists):
+    path = write_csv(tmp_path, CAD.format(start=start), header=CAD_HEADER)
+    return run_journal(path, fetcher=offline_fetcher(*clists)).iloc[0]
+
+
+def test_sl_before_the_fill_does_not_count_in_the_start_candle(tmp_path):
+    """Row 288 of the D.5 journal: the start candle dips to the SL at 14:05,
+    before the entry fills at 18:34"""
+    minutes = minute_candles((T(26, 14, 5), 0.9215, 0.9230),   # SL, before the start
+                             (T(26, 18, 34), 0.9238, 0.9242),  # entry
+                             (T(26, 19), 0.9241, 0.9250))
+    r = run_minutes(tmp_path, "2025-11-26 18:34:33", H8, minutes)
+    assert (r["exit_reason"], r["pips"]) == ("TP", 48.0)
+    assert r["entry_time"] == T(26, 18, 34)          # the minute it filled
+    assert r["exit_time"] == T(27, 6)
+    # judged on whole candles, the dip at 14:05 counts as the SL
+    r = run_minutes(tmp_path, "2025-11-26 18:34:33", H8)
+    assert r["exit_reason"] == "SL"
+
+
+def test_entry_can_fill_before_the_start(tmp_path):
+    """Journals often record a trade a few minutes after it filled: the fill
+    is the first minute in the start candle that reaches the entry"""
+    minutes = minute_candles((T(26, 14, 30), 0.9230, 0.9235),
+                             (T(26, 18, 31), 0.9238, 0.9242),  # entry, before 18:34
+                             (T(26, 18, 40), 0.9215, 0.9230),  # SL, after the fill
+                             (T(26, 19), 0.9241, 0.9250))
+    r = run_minutes(tmp_path, "2025-11-26 18:34:33", H8, minutes)
+    assert r["entered"] and r["entry_time"] == T(26, 18, 31)
+    assert (r["exit_reason"], r["exit_time"]) == ("SL", T(26, 18, 40))
+
+
+def test_no_minute_reaches_the_entry(tmp_path):
+    """The candle's range spans the entry, but its minutes jump over it (the
+    price gapped from 0.9239 to 0.9245 between two minutes), so it didn't
+    fill in this candle and the next one is tried"""
+    h8 = h8_candles([(0.9238, 0.9250), (0.9235, 0.9260), (0.9255, 0.9290)])
+    minutes = minute_candles((T(26, 14), 0.9238, 0.9239),      # below the entry
+                             (T(26, 15), 0.9245, 0.9250),
+                             (T(26, 23, 10), 0.9235, 0.9241),  # next candle: entry
+                             (T(26, 23, 30), 0.9245, 0.9260))
+    r = run_minutes(tmp_path, "2025-11-26 14:00:00", h8, minutes)
+    assert r["entry_time"] == T(26, 23, 10) and r["exit_reason"] == "TP"
+
+
+def test_sl_before_the_fill_does_not_count(tmp_path):
+    minutes = minute_candles((T(26, 14, 30), 0.9215, 0.9230),  # SL, before the fill
+                             (T(26, 16), 0.9238, 0.9242),      # entry
+                             (T(26, 17), 0.9241, 0.9250))
+    r = run_minutes(tmp_path, "2025-11-26 14:00:00", H8, minutes)
+    assert r["entry_time"] == T(26, 16)
+    assert r["exit_reason"] == "TP"
+
+
+def test_sl_after_the_fill_counts_at_its_minute(tmp_path):
+    minutes = minute_candles((T(26, 15), 0.9238, 0.9250),      # entry
+                             (T(26, 16, 20), 0.9215, 0.9230))  # SL
+    r = run_minutes(tmp_path, "2025-11-26 14:00:00", H8, minutes)
+    assert (r["exit_reason"], r["pips"]) == ("SL", -24.0)
+    assert r["exit_time"] == T(26, 16, 20)
+
+
+def test_minute_touching_sl_and_tp_counts_as_sl(tmp_path):
+    h8 = h8_candles([(0.9210, 0.9290), (0.9255, 0.9270)])
+    minutes = minute_candles((T(26, 15), 0.9238, 0.9242),      # entry
+                             (T(26, 16), 0.9210, 0.9290))      # SL and TP
+    r = run_minutes(tmp_path, "2025-11-26 14:00:00", h8, minutes)
+    assert (r["exit_reason"], r["both_hit"]) == ("SL", True)
+
+
+def test_minutes_with_gaps_are_not_used(tmp_path):
+    """OANDA's oldest minute data misses hours: minutes that don't reach the
+    candle's low and high aren't trusted, and the whole candle is judged"""
+    minutes = minute_candles((T(26, 18, 34), 0.9238, 0.9242),  # the dip to
+                             (T(26, 19), 0.9241, 0.9250))      # 0.9215 is missing
+    r = run_minutes(tmp_path, "2025-11-26 18:34:33", H8, minutes)
+    assert r["exit_reason"] == "SL"
+    assert r["entry_time"] == T(26, 14)               # the candle's open
+
+
+# Mid or bid/ask prices
+
+from forex.trading_journal.trade_utils import candle_close, price_range
+
+
+def ba_candles(rows, start=START, step=dt.timedelta(days=1), granularity="D"):
+    """Daily candles from (mid (l, h), bid (l, h), ask (l, h)) rows"""
+    return CandleList(instrument="AUD_USD", granularity=granularity, candles=[
+        Candle(time=(start + step * i).isoformat(), o=m[0], h=m[1], l=m[0], c=m[1],
+               bid_o=b[0], bid_h=b[1], bid_l=b[0], bid_c=b[1],
+               ask_o=a[0], ask_h=a[1], ask_l=a[0], ask_c=a[1])
+        for i, (m, b, a) in enumerate(rows)])
+
+
+def test_price_range_and_close():
+    c = ba_candles([((0.70, 0.71), (0.6995, 0.7095), (0.7005, 0.7105))]).candles[0]
+    assert price_range(c) == (0.70, 0.71)
+    assert price_range(c, "bid") == (0.6995, 0.7095)
+    assert price_range(c, "ask") == (0.7005, 0.7105)
+    assert candle_close(c, "ask") == 0.7105
+    # a candle without bid/ask prices gives its mid prices
+    plain = Candle(time="2019-04-15T21:00:00", o=0.70, h=0.71, c=0.705, l=0.69)
+    assert price_range(plain, "bid") == (0.69, 0.71) and candle_close(plain, "ask") == 0.705
+
+
+@pytest.mark.parametrize("type,prices,entry,exit", [
+    ("long", "bidask", "ask", "bid"),
+    ("short", "bidask", "bid", "ask"),
+    ("long", "mid", "mid", "mid"),
+])
+def test_sides(type, prices, entry, exit):
+    from forex.trading_journal.open_trade import FixedTrade
+
+    t = FixedTrade(start="2019-04-15 21:00:00", pair="AUD_USD", timeframe="D",
+                   type=type, entry=0.71, SL=0.69 if type == "long" else 0.73,
+                   TP=0.73 if type == "long" else 0.69, init_clist=False)
+    t.prices = prices
+    assert (t._side("entry"), t._side("exit")) == (entry, exit)
+
+
+# long AUD_USD: entry 0.7100, SL 0.6900, TP 0.7300
+ENTRY_ON_ASK_ONLY = ((0.7101, 0.7120), (0.7096, 0.7115), (0.7100, 0.7125))
+SL_ON_BID_ONLY = ((0.6901, 0.7000), (0.6898, 0.6995), (0.6904, 0.7005))
+TP_ON_BID = ((0.7250, 0.7305), (0.7245, 0.7301), (0.7255, 0.7310))
+QUIET = ((0.7140, 0.7160), (0.7135, 0.7155), (0.7145, 0.7165))
+
+
+@pytest.mark.parametrize("prices,expected", [
+    # mid never reaches the entry; the ask (where a long buys) does
+    ("mid", ("not_entered", None)),
+    ("bidask", ("SL", -200.0)),
+])
+def test_bidask_entry_and_sl(tmp_path, prices, expected):
+    fetcher = offline_fetcher(ba_candles([ENTRY_ON_ASK_ONLY, QUIET, SL_ON_BID_ONLY, TP_ON_BID]))
+    fetcher.price = "MBA"
+    r = run_rows(tmp_path, LONG, fetcher, prices=prices).iloc[0]
+    pips = None if pd.isna(r["pips"]) else r["pips"]
+    assert (r["exit_reason"], pips) == expected
+
+
+def test_bidask_sl_only_on_the_bid(tmp_path):
+    # mid stays above the SL, the bid (where a long sells) goes below it
+    entered = ((0.7095, 0.7110), (0.7090, 0.7105), (0.7100, 0.7115))
+    fetcher = offline_fetcher(ba_candles([entered, SL_ON_BID_ONLY, TP_ON_BID]))
+    fetcher.price = "MBA"
+    assert run_rows(tmp_path, LONG, fetcher, prices="mid").iloc[0]["exit_reason"] == "TP"
+    assert run_rows(tmp_path, LONG, fetcher, prices="bidask").iloc[0]["exit_reason"] == "SL"
+
+
+def test_bidask_timeout_closes_on_the_bid(tmp_path):
+    entered = ((0.7095, 0.7110), (0.7090, 0.7105), (0.7100, 0.7115))
+    fetcher = offline_fetcher(ba_candles([entered] + [QUIET] * 6))
+    fetcher.price = "MBA"
+    r = run_rows(tmp_path, LONG, fetcher, prices="bidask", max_candles=3).iloc[0]
+    # a long closes at the bid: the last candle's bid close is 0.7155
+    assert (r["exit_reason"], r["exit_price"]) == ("timeout", 0.7155)
+
+
+def test_prices_validation(tmp_path):
+    path = write_csv(tmp_path, LONG)
+    with pytest.raises(ValueError, match="Unknown prices 'ask'"):
+        run_journal(path, prices="ask")
+    with pytest.raises(ValueError, match="needs a CandleFetcher\\(price='MBA'\\)"):
+        run_journal(path, prices="bidask", fetcher=CandleFetcher())
+
+
+def test_sample_journal_bidask(sample_csv, tmp_path, capsys):
+    output = tmp_path / "out.csv"
+    assert main([str(sample_csv), "-o", str(output), "--prices", "bidask"]) == 0
+    assert "prices are bid/ask" in capsys.readouterr().out
+    results = pd.read_csv(output)
+    assert results["exit_reason"].tolist() == ["TP", "TP", "TP", "SL"]

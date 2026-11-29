@@ -37,6 +37,7 @@ from forex.params import tjournal_params, trade_management_params
 from forex.trading_journal.open_trade import (AwareTrade, BreakEvenTrade,
                                               FixedTrade, TrackingAwareTrade,
                                               TrackingTrade, UnawareTrade)
+from forex.trading_journal.trade_utils import check_candle_overlap
 from forex.utils import try_parsing_date
 
 j_logger = logging.getLogger(__name__)
@@ -66,6 +67,9 @@ EXCEL_EPOCH = datetime(1899, 12, 30)
 # Columns that can hold the journal's own strategy label (e.g. "breakout"),
 # in order of preference, for selecting trades with 'only'
 STRATEGY_COLUMNS = ("strategy", "strat")
+
+# Price sources: OANDA's mid prices, or the bid and ask prices orders fill on
+PRICES = {"mid": "M", "bidask": "MBA"}
 
 # Columns added to the journal by run_journal
 RESULT_COLUMNS = ["entered", "entry_time", "exit_reason", "exit_price",
@@ -548,7 +552,10 @@ class CandleFetcher:
     range already in memory is never fetched again.
     """
 
-    def __init__(self):
+    def __init__(self, price: str = "M"):
+        """price: what to download, "M" (mid prices) or "MBA" (mid, bid and
+        ask), as for Connect.query"""
+        self.price = price
         self._candles: Dict[Tuple[str, str], Dict[datetime, Candle]] = {}
         self._fetched: Dict[Tuple[str, str], List[Tuple[datetime, datetime]]] = {}
         self.requests = 0
@@ -600,7 +607,7 @@ class CandleFetcher:
             # raise_errors: a failed request must not look like a period
             # with no trading
             clist = conn.query(chunk_start.isoformat(), count=count,
-                               raise_errors=True)
+                               raise_errors=True, price=self.price)
             self.requests += 1
             for c in clist.candles:
                 if c.time <= end:
@@ -660,13 +667,23 @@ def _both_hit_resolver(fetcher: CandleFetcher):
         if finer is None:
             return None
         end = candle.time + candle_period(trade.timeframe) - timedelta(minutes=1)
+        side = trade._side("exit")
         for c in fetcher.candles(trade.pair, finer, candle.time, end).candles:
-            if c.l <= trade.SL.price <= c.h:
+            if check_candle_overlap(c, trade.SL.price, side):
                 return "SL"
-            if c.l <= trade.TP.price <= c.h:
+            if check_candle_overlap(c, trade.TP.price, side):
                 return "TP"
         return None
     return resolve
+
+
+def _minute_candles(fetcher: CandleFetcher):
+    """The 1-minute candles inside a candle, for judging the candle where a
+    trade's entry is reached minute by minute."""
+    def get(trade, candle: Candle) -> Optional[List[Candle]]:
+        end = candle.time + candle_period(trade.timeframe) - timedelta(minutes=1)
+        return fetcher.candles(trade.pair, "M1", candle.time, end).candles or None
+    return get
 
 
 def _aligned_start(start: datetime, clist: CandleList, period: timedelta) -> datetime:
@@ -684,9 +701,10 @@ def _utc_start(row) -> datetime:
 
 
 def run_trade(row, fetcher: CandleFetcher, strategy: str = "fixed",
-              expires: int = 2,
+              expires: int = 4,
               max_candles: Optional[int] = None,
-              zone: ZoneInfo = ZoneInfo("UTC")) -> dict:
+              zone: ZoneInfo = ZoneInfo("UTC"),
+              prices: str = "mid") -> dict:
     """Replay one journal row and return its RESULT_COLUMNS, with times in
     'zone', the journal's time zone."""
     max_candles = max_candles or trade_management_params.numperiods
@@ -712,7 +730,10 @@ def run_trade(row, fetcher: CandleFetcher, strategy: str = "fixed",
         RR=None if _missing(row["RR"]) else row["RR"],
         SR=row.get("SR") if not _missing(row.get("SR")) else row["entry"],
         clist=clist, clist_tm=clist_tm, connect=False)
+    trade.prices = prices
     trade.resolve_both_hit = _both_hit_resolver(fetcher)
+    # judge the entry candle minute by minute, from the fill
+    trade.minute_candles = _minute_candles(fetcher)
 
     result = {"entered": False, "entry_time": None, "exit_reason": None,
               "exit_price": None, "exit_time": None, "pips": None,
@@ -740,19 +761,21 @@ def run_trade(row, fetcher: CandleFetcher, strategy: str = "fixed",
                              "n.a.": "timeout", "future": "open"}[trade.outcome]
     if result["exit_reason"] != "open":
         result["exit_price"] = trade.exit
-        result["exit_time"] = (from_utc(trade.end, zone)
-                               if isinstance(trade.end, datetime) else None)
+        end = trade.exit_minute or trade.end
+        result["exit_time"] = (from_utc(end, zone)
+                               if isinstance(end, datetime) else None)
         result["pips"] = trade.pips
     return result
 
 
-def run_journal(path, output=None, strategy: str = "fixed", expires: int = 2,
+def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                 max_candles: Optional[int] = None,
                 sheet_name: str = "trading_journal",
                 fetcher: Optional[CandleFetcher] = None,
                 only=None,
                 strategy_column: Optional[str] = None,
-                timezone: Optional[str] = None) -> pd.DataFrame:
+                timezone: Optional[str] = None,
+                prices: str = "mid") -> pd.DataFrame:
     """Replay every trade in a journal against OANDA prices.
 
     Arguments:
@@ -760,7 +783,8 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 2,
         output: if given, write the results there (.csv or .xlsx)
         strategy: how the SL is managed while a trade is open, one of
                   STRATEGIES. "fixed" never moves it.
-        expires: candles after start in which the entry must be reached
+        expires: candles, from the one containing start, in which the
+                 entry must be reached (default 4)
         max_candles: candles after entry to wait for the SL or TP before
                      giving up with exit_reason "timeout". Defaults to
                      trade_management_params.numperiods (30).
@@ -774,6 +798,11 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 2,
                   "UTC". Defaults to tjournal_params.timezone. Times are
                   converted to UTC to match OANDA's candles, and the result
                   times are given back in this time zone.
+        prices: "mid" (OANDA's mid prices) or "bidask": the entry, SL and
+                TP are checked on the prices orders fill on, the ask for a
+                long's entry and a short's SL and TP, the bid for a short's
+                entry and a long's SL and TP. Trade management (moving the
+                SL) uses mid prices either way.
 
     Returns:
         The journal, starting with its id and pair columns (a trade without
@@ -792,10 +821,16 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 2,
     if strategy not in STRATEGIES:
         raise ValueError(f"Unknown strategy {strategy!r}: use one of "
                          f"{', '.join(STRATEGIES)}")
+    if prices not in PRICES:
+        raise ValueError(f"Unknown prices {prices!r}: use one of "
+                         f"{', '.join(PRICES)}")
+    if fetcher is not None and PRICES[prices] not in fetcher.price:
+        raise ValueError(f"prices={prices!r} needs a CandleFetcher("
+                         f"price={PRICES[prices]!r})")
     df = load_journal(path, sheet_name=sheet_name, only=only,
                       strategy_column=strategy_column, timezone=timezone)
     zone = ZoneInfo(df.attrs["timezone"])
-    fetcher = fetcher or CandleFetcher()
+    fetcher = fetcher or CandleFetcher(price=PRICES[prices])
     max_candles = max_candles or trade_management_params.numperiods
 
     # the strategies read numperiods from the shared parameters
@@ -803,7 +838,8 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 2,
     trade_management_params.numperiods = max_candles
     try:
         _prefetch(df, fetcher, strategy, expires, max_candles)
-        rows = [run_trade(row, fetcher, strategy, expires, max_candles, zone)
+        rows = [run_trade(row, fetcher, strategy, expires, max_candles, zone,
+                          prices)
                 for _, row in df.iterrows()]
     finally:
         trade_management_params.numperiods = saved
@@ -826,6 +862,7 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 2,
     results["pips"] = pd.to_numeric(results["pips"])
     results["exit_price"] = pd.to_numeric(results["exit_price"])
     results.attrs["timezone"] = zone.key
+    results.attrs["prices"] = prices
     j_logger.info(f"Ran {len(results)} trades with {fetcher.requests} API requests")
     if output is not None:
         write_results(results, output)
@@ -922,13 +959,17 @@ def main(argv=None) -> int:
                         help="how the SL is managed while a trade is open "
                              "(default: fixed, never moved). Not the "
                              "journal's strategy column: see --only")
-    parser.add_argument("--expires", type=int, default=2,
+    parser.add_argument("--expires", type=int, default=4,
                         help="candles after start in which the entry must be "
-                             "reached (default: 2)")
+                             "reached (default: %(default)s)")
     parser.add_argument("--max-candles", type=int,
                         default=trade_management_params.numperiods,
                         help="candles after entry to wait for the SL or TP "
                              "(default: %(default)s)")
+    parser.add_argument("--prices", choices=list(PRICES), default="mid",
+                        help="prices to check the entry, SL and TP on: mid "
+                             "(default) or bidask, the bid or ask each order "
+                             "fills on")
     parser.add_argument("--timezone", default=tjournal_params.timezone,
                         metavar="ZONE",
                         help="time zone of the journal's times, e.g. "
@@ -989,14 +1030,15 @@ def _main(args) -> int:
                               max_candles=args.max_candles,
                               sheet_name=args.sheet, only=args.only,
                               strategy_column=args.strategy_column,
-                              timezone=args.timezone)
+                              timezone=args.timezone, prices=args.prices)
     except (JournalError, OandaAuthError, OandaAPIError, FileNotFoundError,
             requests.exceptions.ConnectionError) as err:
         print(f"error: {err}", file=sys.stderr)
         return 1
     with pd.option_context("display.width", 120):
         print(summarise(results, by=args.by).to_string())
-    print(f"\nTimes are {results.attrs['timezone']} time. "
+    print(f"\nTimes are {results.attrs['timezone']} time; prices are "
+          f"{'bid/ask' if results.attrs['prices'] == 'bidask' else 'mid'}. "
           f"Results written to {output}")
     return 0
 
