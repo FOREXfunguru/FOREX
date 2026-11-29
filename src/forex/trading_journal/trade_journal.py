@@ -15,6 +15,14 @@ tj_logger = logging.getLogger(__name__)
 tj_logger.setLevel(logging.INFO)
 
 
+def _row_pair(row) -> str:
+    """The pair of a journal row: its 'pair' column if it has one, otherwise
+    the start of its id, as in older journals ("AUD_USD 18APR2019D")."""
+    if isinstance(row.get('pair'), str):
+        return row['pair']
+    return re.split(r'\.| ', row['id'])[0]
+
+
 class TradeJournal(object):
     """
     Constructor
@@ -64,10 +72,7 @@ class TradeJournal(object):
         for _, row in self.df.iterrows():
             if isinstance(row['id'], float):
                 continue
-            elms = re.split(r'\.| ', row['id'])
-            assert len(elms) >= 1, "Error parsing the trade id"
-            pair = elms[0]
-            args = {'pair': pair, **row}
+            args = {**row, 'pair': _row_pair(row)}
             t = UnawareTrade(**args, init_clist=init_clist)
             trade_list.append(t)
 
@@ -92,8 +97,7 @@ class TradeJournal(object):
         strat_l = strats.split(",")
         number_s = number_f = tot_pips = 0
         for _, row in self.df.iterrows():
-            pair = row['id'].split(" ")[0]
-            args = {'pair': pair, **row}
+            args = {**row, 'pair': _row_pair(row)}
             t = UnawareTrade(**args, init_clist=True)
             if t.strat not in strat_l:
                 continue
@@ -122,14 +126,17 @@ class TradeJournal(object):
         """Write the TradeList to the Excel spreadsheet
         pointed by the trade_journal.
 
+        Each trade keeps its id; a trade without one gets
+        "<pair> <YYYYMMDD>". The pair is written in its own column.
+
         Arguments:
             trade_list : List of Trade objects
             sheet_name : worksheet name"""
         colnames = tjournal_params.colnames.split(",")
         data = []
         for t in trade_list:
-            id = f"{t.pair} {t.start.strftime('%Y%m%d')}"
-            t.id = id
+            if not isinstance(getattr(t, "id", None), str):
+                t.id = f"{t.pair} {t.start.strftime('%Y%m%d')}"
             row = []
             for key in colnames:
                 # some keys are not defined for some of the Trade
@@ -151,4 +158,4 @@ class TradeJournal(object):
         # mode='a' loads the existing workbook and keeps its other sheets
         with pd.ExcelWriter(self.url, engine='openpyxl', mode='a',
                             if_sheet_exists='replace') as writer:
-            df.to_excel(writer, sheet_name=sheet_name)
+            df.to_excel(writer, sheet_name=sheet_name, index=False)

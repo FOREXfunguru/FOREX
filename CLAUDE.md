@@ -24,7 +24,7 @@ A Python library for working with forex price data from the OANDA v3 REST API. I
 | `src/forex/segment.py` | `Segment`, `SegmentList` |
 | `src/forex/harea.py` | `HArea`, `HAreaList` (horizontal support/resistance areas) |
 | `src/forex/trade_bot/` | `TradeBot` and helpers for stop-loss adjustment and trade prep |
-| `src/forex/trading_journal/` | `TradeJournal`, `Trade`, and the `OpenTrade` strategy subclasses (`UnawareTrade`, `AwareTrade`, `BreakEvenTrade`, `TrackingTrade`, `TrackingAwareTrade`) |
+| `src/forex/trading_journal/` | `TradeJournal`, `Trade`, and the `OpenTrade` strategy subclasses (`FixedTrade`, `UnawareTrade`, `AwareTrade`, `BreakEvenTrade`, `TrackingTrade`, `TrackingAwareTrade`). `journal_runner.py` runs a CSV/xlsx journal with bulk candle downloads and is the `forex-journal` command |
 | `src/forex/params.py` | Dataclasses holding the tunable parameters for each component |
 | `utils.py` | Shared helpers: pip math, date parsing, timeframe conversion, YAML config loading |
 | `docs/` | user documentation: guides per component, configuration reference, development |

@@ -1,5 +1,92 @@
 # Trades and the trading journal
 
+## Run a journal file
+
+The quickest way to find out how a list of trades ended is to put them in a `.csv` (or `.xlsx`) file and run it. Each trade is replayed on the candles that followed its start: was the entry reached, and then was the SL or the TP hit first?
+
+```csv
+id,pair,timeframe,start,type,entry,SL,TP,RR,strat
+GBP_AUD 11OCT2018H12,GBP_AUD,H12,2018-10-11 21:00:00,short,1.86016,1.87384,1.83942,,counter
+EUR_AUD 04DEC2018D,EUR_AUD,D,2018-12-03 22:00:00,long,1.54334,1.53398,1.55752,,counter
+NZD_USD 07NOV2008D,NZD_USD,D,2008-11-06 22:00:00,short,0.58175,0.61258,0.53732,,cont
+CAD_JPY 24APR2007D,CAD_JPY,D,2007-04-23 22:00:00,short,105.293,106.04,,1.5,counter
+```
+
+From the command line, with your token in `TOKEN`:
+
+```bash
+uv run forex-journal trades.csv -o results.csv --by strat
+```
+```
+         trades  entered  TP  SL  timeout  open  not_entered  win_rate  profitable   pips
+strat
+cont          1        1   1   0        0     0            0    100.00           1  444.0
+counter       3        3   2   1        0     0            0     66.67           2  275.0
+
+Results written to results.csv
+```
+
+Or from Python:
+
+```python
+from forex.trading_journal.journal_runner import run_journal, summarise
+
+results = run_journal("trades.csv", output="results.csv")
+summarise(results, by="strat")
+```
+
+### Columns
+
+| Column | Required | Notes |
+|---|---|---|
+| `id` | no | your name for the trade, kept as is. A trade without one gets `<pair> <YYYYMMDD>` |
+| `pair` | yes | OANDA notation, e.g. `AUD_USD` |
+| `timeframe` | yes | `D` or `H<hours>`, e.g. `H4` |
+| `start` | yes | e.g. `2019-04-17 22:00:00`. A time inside a candle is moved to that candle's open |
+| `type` | yes | `long` or `short` |
+| `entry`, `SL` | yes | prices |
+| `TP`, `RR` | at least one | the other is calculated |
+| anything else | no | kept as is, e.g. `strat`, `SR`, notes |
+
+Empty cells and `n.a.` count as missing. Every row is checked before anything is downloaded, and all problems are reported together, by spreadsheet row, for example `row 3: SL must be below the entry for a long trade`.
+
+### Results
+
+The results file is your journal, with `id` and `pair` as its first two columns, followed by your other columns and these added ones (existing columns with the same names are replaced):
+
+| Column | Meaning |
+|---|---|
+| `entered` | whether the entry price was reached within `--expires` candles (2) of `start` |
+| `entry_time` | open time of the candle where the entry was reached |
+| `exit_reason` | `TP`, `SL`, `timeout` (neither hit within `--max-candles`, 30), `open` (still running), `not_entered`, or `pending` (started too recently to tell) |
+| `exit_price` | the TP or SL price, or the last close on `timeout` |
+| `exit_time` | open time of the candle where the trade ended |
+| `pips` | profit, or loss if negative |
+| `both_hit` | whether one candle touched both the SL and the TP |
+
+Times are candle open times, not the exact moment the price crossed.
+
+How trades are replayed:
+
+- **Only candles from the entry onwards count.** A TP or SL touched before the entry was reached is ignored.
+- **When one candle touches both the SL and the TP**, smaller candles are checked to see which came first (`H1` for daily trades, `M15` for `H4`), and `both_hit` is set. If a smaller candle touches both too, the SL is assumed to have come first.
+- **`--strategy`** chooses how the SL is managed while the trade is open: `fixed` (the default) never moves it; `unaware`, `aware`, `breakeven`, `tracking` and `trackingaware` are the [trade-management strategies](#trade-management-strategies) below.
+
+### Fewer API calls
+
+Candles are downloaded in bulk and kept in memory: trades on the same pair and timeframe that are close in time share one download. The 4-trade journal above takes 4 requests with `--strategy fixed`, and 8 with a strategy that also needs H8 candles. Replaying the same trades with `TradeJournal` takes 49 requests.
+
+To avoid downloads altogether, give `run_journal` a `CandleFetcher` that already holds your candles:
+
+```python
+from forex.candle import CandleList
+from forex.trading_journal.journal_runner import CandleFetcher, run_journal
+
+fetcher = CandleFetcher()
+fetcher.add(CandleList.pickle_load("audusd_daily.pckl"))
+results = run_journal("trades.csv", fetcher=fetcher)
+```
+
 ## Define a trade
 
 A trade needs its start, pair, timeframe, direction and prices. You also need the candles to replay it on:
@@ -65,6 +152,7 @@ The shared mechanism works on candles in `trade_management_params.clisttm_tf` (H
 
 | Class | When the SL is moved |
 |---|---|
+| `FixedTrade` | never: the first of the SL and TP to be hit decides |
 | `UnawareTrade` | when the 3 candles are moving against the trade, whether the trade is in profit or not |
 | `AwareTrade` | as `UnawareTrade`, but candles are only collected while the trade is in profit |
 | `BreakEvenTrade` | first, once the price is `number_of_pips` (20) in profit, the SL moves to `number_of_pips − 10` pips past the entry; then as `UnawareTrade` |
@@ -81,10 +169,13 @@ The same trade replayed with three strategies (the setup above, with `connect=Fa
 
 ## `TradeJournal`: trades in an Excel spreadsheet
 
+`TradeJournal` is the older way to work with a journal. It fetches candles one at a time, so for working out outcomes [running a journal file](#run-a-journal-file) is much faster.
+
 A trading journal is an `.xlsx` file with one row per trade. These columns are read:
 
 | Column | Example | Notes |
 |---|---|---|
+| `pair` | `GBP_AUD` | optional: if missing, the pair is taken from the start of `id` |
 | `id` | `GBP_AUD 11OCT2018H12` | starts with the pair, followed by a space |
 | `timeframe` | `H12` | |
 | `start` | `2018-10-11 21:00:00` | |
@@ -136,6 +227,6 @@ Pips balance: 275.0
 journal.write_tradelist(trades, sheet_name="results")
 ```
 
-This writes one row per trade to the `results` worksheet, replacing it if it exists, and leaves the other worksheets untouched. The columns are listed in `tjournal_params.colnames` (see [Configuration](configuration.md)). Values a trade doesn't have are written as `n.a.`. Each trade's `id` is rewritten as `<pair> <YYYYMMDD>`.
+This writes one row per trade to the `results` worksheet, replacing it if it exists, and leaves the other worksheets untouched. The columns are listed in `tjournal_params.colnames` (see [Configuration](configuration.md)). Values a trade doesn't have are written as `n.a.`. Each trade keeps its `id`, and its pair is written in the `pair` column next to it; a trade without an id gets `<pair> <YYYYMMDD>`.
 
 Next: [Configuration](configuration.md).

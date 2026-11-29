@@ -225,3 +225,36 @@ def test_fetch_candle_retries_an_hour_away(conn_o, fake_get):
     candle = conn_o.fetch_candle(datetime(2019, 6, 3, 21))
     assert candle.time == datetime(2019, 6, 3, 22)
     assert fake_get.calls[1]["params"]["from"] == "2019-06-03T22:00:00"
+
+
+# raise_errors=True: HTTP errors raise instead of looking like "no candles"
+
+from forex.api.oanda.connect import OandaAPIError, OandaTemporaryError
+
+
+def test_raise_errors_on_permanent_error(conn_o, fake_get):
+    fake_get.responses = [FakeResponse("url", 400, {"errorMessage": "bad"})]
+    with pytest.raises(OandaAPIError, match="HTTP 400.*bad"):
+        conn_o.query("2018-11-16T22:00:00", count=1, raise_errors=True)
+    assert len(fake_get.calls) == 1   # not retried
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_raise_errors_retries_temporary_errors(conn_o, fake_get, status):
+    fake_get.responses = [FakeResponse("url", status, {"errorMessage": "busy"}),
+                          ok([api_candle("2018-11-16T22:00:00")])]
+    clist = conn_o.query("2018-11-16T22:00:00", count=1, raise_errors=True)
+    assert len(clist.candles) == 1 and len(fake_get.calls) == 2
+
+
+def test_raise_errors_gives_up_on_persistent_temporary_error(conn_o, fake_get):
+    fake_get.responses = [FakeResponse("url", 503, {"errorMessage": "down"})
+                          for _ in range(apiparams.max_tries)]
+    with pytest.raises(OandaTemporaryError, match="HTTP 503"):
+        conn_o.query("2018-11-16T22:00:00", count=1, raise_errors=True)
+    assert len(fake_get.calls) == apiparams.max_tries
+
+
+def test_default_still_returns_empty_on_error(conn_o, fake_get):
+    fake_get.responses = [FakeResponse("url", 503, {"errorMessage": "down"})]
+    assert conn_o.query("2018-11-16T22:00:00", count=1).candles == []

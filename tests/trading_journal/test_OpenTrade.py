@@ -211,7 +211,7 @@ class TestUnawareTrade(TestOpenTrade):
     # trades outcome for test_run1() function
     trades_outcome1 = [
          ("n.a.", -12.3),  # outcome , pips; starts on a Sunday-dated candle
-         ("n.a.", -15.6),
+         ("n.a.", -24.2),  # entered on its 2nd candle: replayed from there
          ("n.a.", 39)
     ]
 

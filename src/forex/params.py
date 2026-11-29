@@ -18,7 +18,7 @@ class gparams:
 @dataclass
 class tjournal_params:
     # Column names that will be written in the output worksheet
-    colnames: str = 'id,timeframe,start,end,strat,type,entry,session,TP,SL,'\
+    colnames: str = 'id,pair,timeframe,start,end,strat,type,entry,session,TP,SL,'\
         'RR,SR,tot_SR,rank_selSR,entry_time,outcome,pips,SLdiff,lasttime,' \
         'pivots, pivots_lasttime,total_score,score_lasttime,score_pivot,' \
         'score_pivot_lasttime,trend_i,entry_onrsi,pips_c_trend,max_min_rsi'

@@ -247,3 +247,44 @@ def test_tracking_aware_trade_run(ix, expected, clO_pickled,
     trade.initialise()
     trade.run()
     assert (trade.outcome, trade.pips, trade.end) == expected
+
+
+# Price moves before the entry is reached don't count
+
+from forex.trading_journal.open_trade import FixedTrade
+
+
+@pytest.mark.parametrize("cls", ALL_STRATEGIES + [FixedTrade])
+def test_tp_before_entry_is_ignored(cls):
+    start = datetime.datetime(2019, 4, 15, 21)
+    rows = [(0.7200, 0.7350, 0.7150, 0.7300),   # reaches the TP, not the entry
+            (0.7150, 0.7160, 0.7050, 0.7080),   # entry reached
+            (0.7080, 0.7090, 0.6850, 0.6870)]   # SL
+    clist = CandleList(instrument="AUD_USD", granularity="D", candles=[
+        Candle(time=(start + datetime.timedelta(days=i)).isoformat(),
+               o=o, h=h, l=l, c=c) for i, (o, h, l, c) in enumerate(rows)])
+    trade = cls(start=start.isoformat(sep=" "), pair="AUD_USD", timeframe="D",
+                type="long", SR=0.71, entry=0.7100, SL=0.6900, TP=0.7300,
+                clist=clist,
+                clist_tm=CandleList(instrument="AUD_USD", granularity="H8"),
+                connect=False)
+    trade.initialise(connect=False)
+    assert trade.entry_date == start + datetime.timedelta(days=1)
+    trade.run()
+    assert (trade.outcome, trade.pips) == ("failure", -200.0)
+
+
+def test_both_hit_defaults_to_sl():
+    candle = Candle(time="2019-04-16T21:00:00", o=0.71, h=0.735, l=0.685, c=0.70)
+    trade = FixedTrade(start="2019-04-15 21:00:00", pair="AUD_USD",
+                       timeframe="D", type="long", SR=0.71, entry=0.7100,
+                       SL=0.6900, TP=0.7300, init_clist=False)
+    trade.calculate_overlap(candle)
+    assert (trade.outcome, trade.both_hit) == ("failure", True)
+
+    trade = FixedTrade(start="2019-04-15 21:00:00", pair="AUD_USD",
+                       timeframe="D", type="long", SR=0.71, entry=0.7100,
+                       SL=0.6900, TP=0.7300, init_clist=False)
+    trade.resolve_both_hit = lambda t, c: "TP"
+    trade.calculate_overlap(candle)
+    assert (trade.outcome, trade.both_hit) == ("success", True)

@@ -6,6 +6,7 @@ A Python library for analysing forex price data from the OANDA v3 REST API. It c
 - find pivots and support/resistance areas
 - scan a period for candidate trades with a rule-based trading bot
 - replay trades under different trade-management strategies
+- run a journal of trades from a CSV file and report whether each hit its SL or TP: `uv run forex-journal trades.csv`
 
 It can also read trades from an Excel trading journal and calculate features for each one. Those features can be used to train a binary classifier that predicts the outcome of new trades.
 
