@@ -92,15 +92,15 @@ The results file is your journal, with `id` and `pair` as its first two columns,
 
 | Column | Meaning |
 |---|---|
-| `entered` | whether the entry price was reached within `--expires` candles (2) of `start` |
-| `entry_time` | open time of the candle where the entry was reached, in the journal's time zone |
+| `entered` | whether the entry price was reached within `--expires` candles (4), counting from the one containing `start` |
+| `entry_time` | the minute the entry was reached, in the journal's time zone (the candle's open time if OANDA has no complete minute data for it) |
 | `exit_reason` | `TP`, `SL`, `timeout` (neither hit within `--max-candles`, 30), `open` (still running), `not_entered`, or `pending` (started too recently to tell) |
 | `exit_price` | the TP or SL price, or the last close on `timeout` |
-| `exit_time` | open time of the candle where the trade ended, in the journal's time zone |
+| `exit_time` | open time of the candle where the trade ended (the minute, if it ended in its entry candle), in the journal's time zone |
 | `pips` | profit, or loss if negative |
 | `both_hit` | whether one candle touched both the SL and the TP |
 
-Times are candle open times, not the exact moment the price crossed.
+Apart from the entry minute, times are candle open times, not the exact moment the price crossed.
 
 ### Time zones
 
@@ -120,8 +120,27 @@ When the candles open: OANDA aligns candles to 17:00 New York time. In UTC, H8 c
 How trades are replayed:
 
 - **Only candles from the entry onwards count.** A TP or SL touched before the entry was reached is ignored.
+- **The entry candle is checked minute by minute.** The entry fills at the first 1-minute candle that reaches it. That can be a few minutes before `start`, since journals often record a trade just after it filled. An SL or TP touched earlier in that candle, before the fill, doesn't count. For example, an H8 trade started at 18:34 in the 14:00 candle isn't stopped out by a dip at 14:05. This costs one extra API request per trade. OANDA's oldest minute data has gaps (in 2008, for example, each day's minutes start at 03:00 UTC). When a candle's minutes don't reach its own low and high, they aren't trusted, and the whole candle is used instead.
 - **When one candle touches both the SL and the TP**, smaller candles are checked to see which came first (`H1` for daily trades, `M15` for `H4`), and `both_hit` is set. If a smaller candle touches both too, the SL is assumed to have come first.
 - **`--strategy`** chooses how the SL is managed while the trade is open: `fixed` (the default) never moves it; `unaware`, `aware`, `breakeven`, `tracking` and `trackingaware` are the [trade-management strategies](#trade-management-strategies) below. It isn't your journal's own strategy column: to pick trades by that, use `--only`.
+
+### Mid or bid/ask prices
+
+By default, trades are replayed on OANDA's **mid** prices, halfway between bid and ask. With `--prices bidask` (`prices="bidask"` in Python), each level is checked on the price an order actually fills on:
+
+| | Entry fills when | SL and TP are hit when |
+|---|---|---|
+| long | the **ask** reaches it | the **bid** reaches them |
+| short | the **bid** reaches it | the **ask** reaches them |
+
+Bid/ask matters most for pairs with wide spreads, such as ZAR/JPY or USD/THB, and around the daily rollover (about 21:00–22:00 UTC), when spreads widen. With mid prices, an entry or SL that only the bid or ask reached is missed, and a TP that only the mid reached is counted.
+
+Some details:
+
+- **Timeouts** close on the same side: a long at the bid, a short at the ask.
+- **Trade management** (the strategies that move the SL) still uses mid prices.
+- **Downloads** include mid, bid and ask; the number of requests stays the same.
+- **The command line** reports which prices it used, as in "prices are bid/ask".
 
 ### Analyse one strategy
 

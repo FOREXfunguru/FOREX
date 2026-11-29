@@ -1,6 +1,6 @@
 # Collection of utilities used by the trade.py module
 import logging
-from typing import List
+from typing import List, Tuple
 from datetime import datetime, timedelta
 
 from forex.utils import (periodToDelta,
@@ -81,9 +81,30 @@ def gen_datelist(start: datetime, timeframe: str) -> List[datetime]:
             for x in range(0, trade_params.interval)]
 
 
-def check_candle_overlap(cl: Candle, price: float) -> bool:
-    """Method to check if Candle 'cl' overlaps 'price'"""
-    return cl.l <= price <= cl.h
+def price_range(cl: Candle, side: str = "mid") -> Tuple[float, float]:
+    """A candle's (low, high) on one side of the market: "mid", "bid" or
+    "ask". A candle without bid/ask prices gives its mid range."""
+    if side != "mid":
+        low, high = getattr(cl, f"{side}_l", None), getattr(cl, f"{side}_h", None)
+        if low is not None and high is not None:
+            return low, high
+    return cl.l, cl.h
+
+
+def candle_close(cl: Candle, side: str = "mid") -> float:
+    """A candle's close on one side of the market (see price_range)."""
+    if side != "mid":
+        close = getattr(cl, f"{side}_c", None)
+        if close is not None:
+            return close
+    return cl.c
+
+
+def check_candle_overlap(cl: Candle, price: float, side: str = "mid") -> bool:
+    """Method to check if Candle 'cl' overlaps 'price', on the mid prices or
+    on one side of the market (see price_range)"""
+    low, high = price_range(cl, side)
+    return low <= price <= high
 
 
 def init_clist(timeframe: str, pair: str, start: datetime) -> CandleList:

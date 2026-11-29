@@ -224,7 +224,7 @@ def test_fetch_candle_retries_an_hour_away(conn_o, fake_get):
     fake_get.responses = [ok(), ok([api_candle("2019-06-03T22:00:00")])]
     candle = conn_o.fetch_candle(datetime(2019, 6, 3, 21))
     assert candle.time == datetime(2019, 6, 3, 22)
-    assert fake_get.calls[1]["params"]["from"] == "2019-06-03T22:00:00"
+    assert fake_get.calls[1]["params"]["from"] == "2019-06-03T22:00:00Z"
 
 
 # raise_errors=True: HTTP errors raise instead of looking like "no candles"
@@ -258,3 +258,28 @@ def test_raise_errors_gives_up_on_persistent_temporary_error(conn_o, fake_get):
 def test_default_still_returns_empty_on_error(conn_o, fake_get):
     fake_get.responses = [FakeResponse("url", 503, {"errorMessage": "down"})]
     assert conn_o.query("2018-11-16T22:00:00", count=1).candles == []
+
+
+def test_query_sends_utc_times(conn_o, fake_get):
+    """Without a trailing Z, OANDA reads times in New York time, 4-5 hours off"""
+    fake_get.responses = [ok(), ok()]
+    conn_o.query("2018-11-16T22:00:00", "2018-11-20T22:00:00")
+    conn_o.query("2018-11-16T22:00:00", count=3)
+    assert fake_get.calls[0]["params"]["from"] == "2018-11-16T22:00:00Z"
+    assert fake_get.calls[0]["params"]["to"] == "2018-11-20T22:01:00Z"
+    assert fake_get.calls[1]["params"]["from"] == "2018-11-16T22:00:00Z"
+
+
+def test_query_bid_ask_prices(conn_o, fake_get):
+    fake_get.responses = [ok([{"complete": True, "volume": 1,
+                               "time": "2019-06-03T21:00:00.000000000Z",
+                               "mid": {"o": "0.7", "h": "0.71", "l": "0.69", "c": "0.705"},
+                               "bid": {"o": "0.6999", "h": "0.7099", "l": "0.6899", "c": "0.7049"},
+                               "ask": {"o": "0.7001", "h": "0.7101", "l": "0.6901", "c": "0.7051"}}]),
+                          ok()]
+    c = conn_o.query("2019-06-03T21:00:00", count=1, price="MBA").candles[0]
+    assert (c.l, c.h, c.bid_l, c.bid_h, c.ask_l, c.ask_h) == (0.69, 0.71, 0.6899, 0.7099, 0.6901, 0.7101)
+    assert fake_get.calls[0]["params"]["price"] == "MBA"
+    # mid prices are OANDA's default: no price parameter is sent
+    conn_o.query("2019-06-03T21:00:00", count=1)
+    assert "price" not in fake_get.calls[1]["params"]

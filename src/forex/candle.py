@@ -39,14 +39,25 @@ class Candle(object):
         "_perc_body",
         "granularity",
         "rsi",
+        # bid and ask prices, when requested from the API (else None)
+        "bid_o", "bid_h", "bid_l", "bid_c",
+        "ask_o", "ask_h", "ask_l", "ask_c",
     ]
 
     def __init__(self, time: str, o: float, h: float,
-                 c: float, l: float) -> None:
+                 c: float, l: float,
+                 bid_o=None, bid_h=None, bid_l=None, bid_c=None,
+                 ask_o=None, ask_h=None, ask_l=None, ask_c=None) -> None:
+        """o, h, c and l are mid prices. The bid_* and ask_* prices are
+        optional: OANDA sends them when asked for (Connect.query's price)."""
         self.o = float(o)
         self.h = float(h)
         self.c = float(c)
         self.l = float(l)
+        for name, value in (("bid_o", bid_o), ("bid_h", bid_h), ("bid_l", bid_l),
+                            ("bid_c", bid_c), ("ask_o", ask_o), ("ask_h", ask_h),
+                            ("ask_l", ask_l), ("ask_c", ask_c)):
+            setattr(self, name, None if value is None else float(value))
         self.time = time
 
         if isinstance(self.time, str):

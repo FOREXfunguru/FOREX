@@ -60,29 +60,22 @@ class Connect(object):
         return self._granularity
 
     def fetch_candle(self, d: datetime) -> "Candle":
-        """Method to get a single candle"""
-        # substract one min to be sure we fetch the right candle
-        start = d - timedelta(minutes=1)
-        clO = self.query(start=start.isoformat(), end=start.isoformat())
-        hour_delta = timedelta(hours=1)
-        
-        if len(clO) == 0:
-            #  try with hour-1 to deal with time shifts
-            new_d = None
-            if d.hour%2 > 0:
-                new_d = d+hour_delta
-            else:
-                new_d = d-hour_delta
-            clO = self.query(start=new_d.isoformat(), end=new_d.isoformat())
+        """The candle that opens at 'd', or within an hour of it, as daylight
+        saving moves candle times by an hour. None if there's none.
 
-        if len(clO.candles) == 1:
-            if (clO.candles[0].time != d) and abs(clO.candles[0].time - d) > hour_delta:
-                # return None if candle is not equal to 'd'
-                return
-            return clO.candles[0]
-        if len(clO.candles) > 1:
-            raise Exception("No valid number of candles in CandleList")
-        return
+        OANDA answers a request starting at 'd' with the candle that contains
+        'd'. If that candle doesn't open within an hour of 'd', the request
+        is repeated an hour later (odd hours) or earlier (even hours).
+        """
+        hour_delta = timedelta(hours=1)
+        retry_at = d + hour_delta if d.hour % 2 else d - hour_delta
+        for when in (d, retry_at):
+            clO = self.query(start=when.isoformat(), count=1)
+            if len(clO.candles) > 1:
+                raise Exception("No valid number of candles in CandleList")
+            if clO.candles and abs(clO.candles[0].time - d) <= hour_delta:
+                return clO.candles[0]
+        return None
 
     def retry(exc_types=(requests.exceptions.ConnectionError,
                          requests.exceptions.Timeout)):
@@ -128,20 +121,22 @@ class Connect(object):
                     if key not in keys_to_remove
                 }
             candle["time"] = atime
-            newc = {key.replace("mid.", ""): value for key, value in candle.items()}
+            # mid prices become o/h/l/c; bid and ask ones bid_o, ask_o, ...
+            newc = {key.replace("mid.", "").replace("bid.", "bid_").replace("ask.", "ask_"): value
+                    for key, value in candle.items()}
             cldict.append(newc)
         return cldict
 
     @retry()
     def query(
         self, start: datetime, end: datetime = None, count: int = None,
-        raise_errors: bool = False
+        raise_errors: bool = False, price: str = "M"
     ) -> List[Dict]:
         """Function to query Oanda's REST API
 
         Args:
-            start: isoformat
-            end:   isoformat
+            start: isoformat, in UTC
+            end:   isoformat, in UTC
             count: If end is not defined, this controls the
                    number of candles from the start
                    that will be retrieved
@@ -150,16 +145,21 @@ class Connect(object):
                           same as a period with no trading. If True, it
                           raises OandaAPIError instead, after retrying
                           temporary errors (TEMPORARY_STATUSES).
+            price: which prices to fetch: "M" for mid (the default), "MBA"
+                   for mid, bid and ask (stored as the candles' bid_* and
+                   ask_* attributes).
         Returns:
             CandleList"""
         startObj = self.validate_datetime(start)
-        start = startObj.isoformat()
+        # The trailing Z marks the time as UTC. Without it, OANDA reads it in
+        # its alignment time zone (New York), 4 or 5 hours off.
+        start = startObj.isoformat() + "Z"
         params = {}
         if end is not None and count is None:
             endObj = self.validate_datetime(end)
             min = datetime.timedelta(minutes=1)
             endObj = endObj + min
-            end = endObj.isoformat()
+            end = endObj.isoformat() + "Z"
             params["to"] = end
         elif count is not None:
             params["count"] = count
@@ -170,6 +170,8 @@ class Connect(object):
 
         params["granularity"] = self.granularity
         params["from"] = start
+        if price != "M":
+            params["price"] = price
         token = os.environ.get("TOKEN")
         if not token:
             raise OandaAuthError(

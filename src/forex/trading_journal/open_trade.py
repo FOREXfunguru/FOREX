@@ -17,6 +17,7 @@ from forex.utils import (
 from forex.trading_journal.trade_utils import (
     gen_datelist,
     check_candle_overlap,
+    candle_close,
     process_start,
     adjust_SL,
     check_timeframes_fractions,
@@ -50,6 +51,17 @@ class OpenTrade(Trade):
         # example by looking at smaller candles. Without it, or if it returns
         # None, the SL is assumed to have been hit first.
         self.resolve_both_hit = None
+        # Optional function(trade, candle) -> list of 1-minute candles in that
+        # candle, or None. With it, the candle where the entry is reached is
+        # judged minute by minute: an SL or TP touched before the fill
+        # doesn't count (see Trade._minute_fill).
+        self.minute_candles = None
+        # "mid", or "bidask" to check the entry, SL and TP on the bid or ask
+        # prices that fill them (see Trade._side). Needs candles with bid/ask
+        # prices; trade management (moving the SL) still uses mid prices.
+        self.prices = "mid"
+        # Open time of the minute the SL or TP was hit, when known
+        self.exit_minute = None
         super().__init__(**kwargs)
 
     def _replay_dates(self) -> List[datetime]:
@@ -110,8 +122,14 @@ class OpenTrade(Trade):
 
         It also sets the outcome
         """
-        sl_hit = check_candle_overlap(cl, self.SL.price)
-        tp_hit = check_candle_overlap(cl, self.TP.price)
+        minutes = getattr(self, "entry_minutes", None)
+        if minutes and cl.time == getattr(self, "entry_candle_time", None):
+            # in the entry candle only what happened from the fill on counts
+            self._minute_overlap(minutes)
+            return
+        side = self._side("exit")
+        sl_hit = check_candle_overlap(cl, self.SL.price, side)
+        tp_hit = check_candle_overlap(cl, self.TP.price, side)
         if sl_hit and tp_hit:
             self.both_hit = True
             first = None
@@ -129,6 +147,26 @@ class OpenTrade(Trade):
             t_logger.info("Great, TP was hit!")
             self.completed = True
             self.outcome = "success"
+
+    def _minute_overlap(self, minutes: List[Candle]) -> None:
+        """calculate_overlap for the entry candle, minute by minute from the
+        fill. A minute touching both the SL and the TP counts as the SL."""
+        for m in minutes:
+            sl_hit = check_candle_overlap(m, self.SL.price, self._side("exit"))
+            tp_hit = check_candle_overlap(m, self.TP.price, self._side("exit"))
+            if not (sl_hit or tp_hit):
+                continue
+            if sl_hit and tp_hit:
+                self.both_hit = True
+            self.completed = True
+            self.exit_minute = m.time
+            if sl_hit:
+                t_logger.info("Sorry, SL was hit!")
+                self.outcome = "failure"
+            else:
+                t_logger.info("Great, TP was hit!")
+                self.outcome = "success"
+            return
 
     def end_trade(self, cl: Candle, harea: HArea) -> None:
         """End trade"""
@@ -150,7 +188,7 @@ class OpenTrade(Trade):
             price1 = self.SL.price
             self.end_trade(cl=cl, harea=self.SL)
         if self.outcome == "n.a.":
-            price1 = cl.c
+            price1 = candle_close(cl, self._side("exit"))
             self.end = "n.a."
             self.exit = price1
         if self.outcome == "future":

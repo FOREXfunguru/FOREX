@@ -77,6 +77,8 @@ The test suite runs offline. `tests/conftest.py` replaces `requests.get` for eve
 - Configuration lives in the dataclasses in `forex/params.py` and `forex/api/params.py`. Add new tunables there with a comment and a default. Don't scatter magic numbers through the code. Some dataclasses check their values in `__post_init__`, so keep that pattern.
 - Many classes define `__slots__`. Adding an attribute means updating `__slots__` too.
 - Each module creates its own logger (`logging.getLogger(__name__)`). Use it instead of `print`.
+- Candles hold mid prices in `o`/`h`/`l`/`c`, plus `bid_*`/`ask_*` when fetched with `price="MBA"`. Check a level with `trade_utils.check_candle_overlap(candle, price, side)`, not by comparing `l`/`h` directly, so `--prices bidask` keeps working.
+- Times sent to OANDA must be UTC with a trailing `Z` (`Connect.query` adds it). OANDA reads a time without one in its alignment time zone, New York, 4 or 5 hours off. Candle times OANDA returns are UTC.
 - Instruments use OANDA notation (`AUD_USD`). Timeframes use OANDA granularities (`D`, `H12`, `H8`, `H4`, `H2`, `H1`, ...).
 - Pip size depends on the instrument: 0.01 for JPY pairs (except HKD_JPY) and for USD_THB, USD_HUF and EUR_HUF; 0.0001 for most others; metals differ again. Use `forex.utils.pip_location` / `pip_size`, `calculate_pips`, `add_pips2price` and `substract_pips2price` instead of doing the arithmetic inline or checking for "JPY". The exceptions are in `PIP_LOCATION_EXCEPTIONS`, taken from OANDA's instrument list (`pipLocation`).
 - Use type hints and docstrings on public functions and classes, matching the existing style.
