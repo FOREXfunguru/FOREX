@@ -137,7 +137,7 @@ class HAreaList(object):
             prices: List with Floats. Prices should be sorted (ascending)
         """
         if not is_ordered_ascending(prices):
-            raise ValueError("Prices in {ifile} should be sorted (ascending)")
+            raise ValueError(f"Prices should be sorted (ascending): {prices}")
         hlist = []
         for price in prices:
             harea = HArea(
@@ -163,7 +163,7 @@ class HAreaList(object):
         with open(ifile, "r") as f:
             prices = [float(line.strip()) for line in f.readlines()]
             if not is_ordered_ascending(prices):
-                raise ValueError("Prices in {ifile} should be sorted (ascending)")
+                raise ValueError(f"Prices in {ifile} should be sorted (ascending)")
             halist_object = cls.from_list(
                 prices=prices, instrument=instrument, granularity=granularity,
                 pips=pips

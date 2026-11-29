@@ -198,3 +198,30 @@ def test_query_gives_up_after_max_tries(conn_o, fake_get):
 def test_query_needs_end_or_count(conn_o):
     with pytest.raises(Exception, match="'end' or the 'count'"):
         conn_o.query("2018-11-16T22:00:00")
+
+
+def api_candle(time):
+    return {"complete": True, "volume": 1, "time": f"{time}.000000000Z",
+            "mid": {"o": "0.7", "h": "0.71", "l": "0.69", "c": "0.705"}}
+
+
+def test_fetch_candle_returns_the_candle(conn_o, fake_get):
+    fake_get.responses = [ok([api_candle("2019-06-03T21:00:00")])]
+    candle = conn_o.fetch_candle(datetime(2019, 6, 3, 21))
+    assert candle.time == datetime(2019, 6, 3, 21) and candle.c == 0.705
+
+
+def test_fetch_candle_rejects_several_candles(conn_o, fake_get):
+    fake_get.responses = [ok([api_candle("2019-06-03T21:00:00"),
+                              api_candle("2019-06-04T21:00:00")])]
+    with pytest.raises(Exception, match="No valid number of candles"):
+        conn_o.fetch_candle(datetime(2019, 6, 3, 21))
+
+
+def test_fetch_candle_retries_an_hour_away(conn_o, fake_get):
+    """Daylight-saving shifts move candles by an hour: if nothing is found,
+    fetch_candle tries again an hour later (odd hours) or earlier (even)"""
+    fake_get.responses = [ok(), ok([api_candle("2019-06-03T22:00:00")])]
+    candle = conn_o.fetch_candle(datetime(2019, 6, 3, 21))
+    assert candle.time == datetime(2019, 6, 3, 22)
+    assert fake_get.calls[1]["params"]["from"] == "2019-06-03T22:00:00"

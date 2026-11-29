@@ -94,3 +94,31 @@ def test_adjust_SL_nextSR(halist_factory):
     SL, TP = adjust_SL_nextSR(halist_factory, 2, "short")
     assert SL == 0.67
     assert TP == 0.63
+
+
+# adjust_SL_nextSR at the edges: with no area beyond the selected one, that
+# price comes back as None, and prepare_trades falls back to adjust_SL_pips
+# for the SL, or to the RR for the TP
+
+@pytest.mark.parametrize("type,sel_ix,expected", [
+    ("long", 0, (None, 0.63)),       # no area below for the SL
+    ("long", 9, (0.77, None)),       # no area above for the TP
+    ("short", 0, (0.63, None)),      # no area below for the TP
+    ("short", 9, (None, 0.77)),      # no area above for the SL
+])
+def test_adjust_SL_nextSR_at_edges(halist_factory, type, sel_ix, expected):
+    assert len(halist_factory.halist) == 10
+    SL, TP = adjust_SL_nextSR(halist_factory, sel_ix, type)
+    for value, want in zip((SL, TP), expected):
+        if want is None:
+            assert value is None
+        else:
+            assert value == pytest.approx(want)
+
+
+def test_adjust_SL_candles_needs_candles():
+    from forex.candle import CandleList
+
+    empty = CandleList(instrument="AUD_USD", granularity="D")
+    with pytest.raises(Exception, match="No candles in CandleList"):
+        adjust_SL_candles("long", empty)

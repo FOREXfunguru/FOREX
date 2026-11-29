@@ -206,3 +206,32 @@ def test_init_clist_stays_within_api_limit(monkeypatch, clO_pickled):
     assert tb.delta_period == datetime.timedelta(days=4899)
     # the shared parameters are left unchanged
     assert tradebot_params.period_range == 6000
+
+
+@pytest.mark.parametrize("timeframe", ["W", "M30", "2D", "H"])
+def test_rejects_unsupported_timeframe(timeframe, clO_pickled):
+    with pytest.raises(ValueError, match="Unsupported timeframe"):
+        TradeBot(pair="AUD_USD", timeframe=timeframe,
+                 start="2016-01-05 22:00:00", end="2016-02-11 22:00:00",
+                 clist=clO_pickled)
+
+
+def test_scan_writes_plots(monkeypatch, tmp_path, clO_pickled):
+    """With pivots_params.plot on, each S/R calculation is saved as a .png
+    plot and a .txt report in gparams.outdir"""
+    from forex.params import gparams
+
+    monkeypatch.setattr(pivots_params, "plot", True)
+    monkeypatch.setattr(pivots_params, "th_bounces", 0.05)
+    monkeypatch.setattr(gparams, "outdir", str(tmp_path))
+    tb = TradeBot(pair="AUD_USD", timeframe="D",
+                  start="2016-01-05 22:00:00", end="2016-02-11 22:00:00",
+                  clist=clO_pickled)
+    tb.scan(prefix=f"{tmp_path}/pretrades")
+
+    pngs = sorted(p.name for p in tmp_path.glob("*.halist.png"))
+    txts = sorted(p.name for p in tmp_path.glob("*.halist.txt"))
+    assert pngs == ["AUD_USD.D.05_01_2016_22_00.halist.png"]
+    assert txts == ["AUD_USD.D.05_01_2016_22_00.halist.txt"]
+    report = (tmp_path / txts[0]).read_text()
+    assert report.startswith("#pair timeframe upper-price-lower")

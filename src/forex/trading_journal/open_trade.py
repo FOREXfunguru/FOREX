@@ -413,7 +413,7 @@ class TrackingTrade(OpenTrade):
         )
         count = 0
         for d in gen_datelist(start=self.start, timeframe=self.timeframe):
-            if not self._validate_datetime(d):
+            if not self._validate_datetime(d) or self.completed:
                 break
             count += 1
             cl = self.fetch_candle(d)
@@ -454,7 +454,7 @@ class TrackingAwareTrade(OpenTrade):
         )
         count = 0
         for d in gen_datelist(start=self.start, timeframe=self.timeframe):
-            if not self._validate_datetime(d):
+            if not self._validate_datetime(d) or self.completed:
                 break
             count += 1
             cl = self.fetch_candle(d)

@@ -87,3 +87,11 @@ def test_calc_itrend(clO_pickled):
     assert pl1.calc_itrend().start() == datetime.datetime(2020, 3, 18, 21, 0)
     assert pl2.calc_itrend().start() == datetime.datetime(2019, 12, 30, 22, 0)
     assert pl3.calc_itrend().start() == datetime.datetime(2017, 9, 7, 21, 0)
+
+
+def test_iteration(pivotlist):
+    pivots = list(pivotlist)
+    assert len(pivots) == len(pivotlist) == len(pivotlist.pivots)
+    # iterating twice at once works, as each loop gets its own iterator
+    pairs = [(a, b) for a in pivotlist for b in pivotlist]
+    assert len(pairs) == len(pivots) ** 2
