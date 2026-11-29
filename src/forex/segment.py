@@ -190,15 +190,7 @@ class SegmentList(object):
         return self._diff
 
     def __iter__(self):
-        self.pos = 0
-        return self
-
-    def __next__(self):
-        if (self.pos < len(self.slist)):
-            self.pos += 1
-            return self.slist[self.pos - 1]
-        else:
-            raise StopIteration
+        return iter(self.slist)
 
     def __getitem__(self, key):
         return self.slist[key]

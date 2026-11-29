@@ -82,3 +82,17 @@ def test_from_list():
                                             instrument="AUD_USD",
                                             granularity="D")
     assert len(harea_list_object.halist) == 4
+
+
+def test_from_list_rejects_unsorted_prices():
+    with pytest.raises(ValueError,
+                       match=r"sorted \(ascending\): \[0\.71, 0\.7\]"):
+        HAreaList.from_list([0.71, 0.70], instrument="AUD_USD",
+                            granularity="D")
+
+
+def test_from_csv_rejects_unsorted_prices(tmp_path):
+    f = tmp_path / "levels.txt"
+    f.write_text("0.71\n0.70\n")
+    with pytest.raises(ValueError, match=f"Prices in {f} should be sorted"):
+        HAreaList.from_csv(str(f), instrument="AUD_USD", granularity="D")

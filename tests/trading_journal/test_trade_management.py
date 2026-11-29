@@ -166,3 +166,84 @@ def test_fetch_candle_saturday_without_candle_skips_api(monkeypatch,
                       timeframe="D", type="short", SR=0.71600, entry=0.71433,
                       SL=0.72187, RR=1.5, clist=clO_pickled, connect=True)
     assert trade.fetch_candle(datetime.datetime(2019, 4, 20, 21)) is None
+
+
+# Every strategy: the end-of-run paths
+
+from forex.candle import CandleList
+from forex.trading_journal.open_trade import (AwareTrade, BreakEvenTrade,
+                                              TrackingAwareTrade,
+                                              TrackingTrade)
+
+ALL_STRATEGIES = [UnawareTrade, AwareTrade, BreakEvenTrade, TrackingTrade,
+                  TrackingAwareTrade]
+
+
+def far(cls, clist, clist_tm):
+    """A short trade whose SL and TP are too far away to be hit"""
+    return cls(start="2019-04-17 22:00:00", pair="AUD_USD", timeframe="D",
+               type="short", SR=0.71600, entry=0.71433, SL=0.80000,
+               TP=0.50000, clist=clist, clist_tm=clist_tm, connect=False)
+
+
+@pytest.mark.parametrize("cls", ALL_STRATEGIES)
+def test_every_strategy_gives_up_after_numperiods(monkeypatch, cls,
+                                                  clO_pickled,
+                                                  clOH8_2019_pickled):
+    monkeypatch.setattr(trade_management_params, "numperiods", 3)
+    trade = far(cls, clO_pickled, clOH8_2019_pickled)
+    trade.initialise(connect=False)
+    trade.run()
+    assert trade.outcome == "n.a."
+    # exits at the close of the 3rd candle: 17, 18 and 21 April
+    assert trade.exit == 0.71353
+
+
+@pytest.mark.parametrize("cls", ALL_STRATEGIES)
+def test_missing_candle_does_not_count(monkeypatch, cls, clO_pickled,
+                                       clOH8_2019_pickled):
+    monkeypatch.setattr(trade_management_params, "numperiods", 3)
+    gap = CandleList(instrument="AUD_USD", granularity="D",
+                     candles=[c for c in clO_pickled.candles
+                              if c.time != datetime.datetime(2019, 4, 18, 21)])
+    trade = far(cls, gap, clOH8_2019_pickled)
+    trade.initialise(connect=False)
+    trade.run()
+    assert trade.outcome == "n.a."
+    # without 18 April, the 3 candles are 17, 21 and 22 April
+    assert trade.exit == 0.71022
+
+
+@pytest.mark.parametrize("cls", ALL_STRATEGIES)
+def test_run_past_the_end_of_clist_raises(cls, clO_pickled,
+                                          clOH8_2019_pickled):
+    short = clO_pickled.slice(start=datetime.datetime(2019, 1, 1, 22),
+                              end=datetime.datetime(2019, 4, 23, 21))
+    trade = far(cls, short, clOH8_2019_pickled)
+    trade.initialise(connect=False)
+    with pytest.raises(ValueError, match="No candle is available"):
+        trade.run()
+
+
+# TrackingAwareTrade moves the SL like TrackingTrade, but only while the
+# trade is in profit
+
+@pytest.mark.parametrize("ix,expected", [
+    (0, ("success", 114.0, datetime.datetime(2019, 4, 23, 21))),
+    (1, ("failure", -17.0, datetime.datetime(2019, 5, 20, 21))),
+    # in loss early on, so the SL stays wider than TrackingTrade's (-24)
+    (2, ("failure", -56.0, datetime.datetime(2019, 7, 23, 21))),
+    # waiting for profit before tightening avoids TrackingTrade's -40
+    (3, ("failure", 74.0, datetime.datetime(2019, 9, 16, 21))),
+])
+def test_tracking_aware_trade_run(ix, expected, clO_pickled,
+                                  clOH8_2019_pickled):
+    from data_for_tests import trades_entered
+
+    features = ["start", "pair", "timeframe", "type", "SR", "SL", "entry"]
+    trade = TrackingAwareTrade(**dict(zip(features, trades_entered[ix])),
+                               RR=1.5, clist=clO_pickled,
+                               clist_tm=clOH8_2019_pickled, connect=False)
+    trade.initialise()
+    trade.run()
+    assert (trade.outcome, trade.pips, trade.end) == expected

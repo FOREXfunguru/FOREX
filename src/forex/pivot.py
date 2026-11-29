@@ -270,15 +270,7 @@ class PivotList(object):
                                      instrument=clist.instrument)
 
     def __iter__(self):
-        self.pos = 0
-        return self
-
-    def __next__(self):
-        if (self.pos < len(self.pivots)):
-            self.pos += 1
-            return self.pivots[self.pos - 1]
-        else:
-            raise StopIteration
+        return iter(self.pivots)
 
     def __getitem__(self, key):
         return self.pivots[key]

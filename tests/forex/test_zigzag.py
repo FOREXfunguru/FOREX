@@ -27,3 +27,8 @@ def test_peak_valley_pivots_rejects_positive_down_thresh():
 def test_pivots_to_modes():
     pivots = np.array([-1, 0, 1, 0, -1, 0, 1])
     assert pivots_to_modes(pivots).tolist() == [-1, 1, 1, -1, -1, 1, 1]
+
+
+def test_empty_input():
+    assert peak_valley_pivots([], 0.02, -0.02).tolist() == []
+    assert pivots_to_modes([]).tolist() == []

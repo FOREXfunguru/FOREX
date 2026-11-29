@@ -59,6 +59,10 @@ class TradeBot(object):
         self.end = try_parsing_date(end)
         self.pair = pair
         self.timeframe = timeframe
+        if not re.fullmatch(r"D|H\d+", timeframe):
+            raise ValueError(
+                f"Unsupported timeframe '{timeframe}': use 'D' or an hourly "
+                "timeframe such as 'H12' or 'H4'")
         self.clist = clist
         # OANDA returns at most 5000 candles per request
         period_range = min(tradebot_params.period_range, MAX_PERIOD_RANGE)
@@ -66,11 +70,7 @@ class TradeBot(object):
         if self.timeframe == "D":
             self.delta = timedelta(hours=24)
         else:
-            p1 = re.compile('^H')
-            m1 = p1.match(self.timeframe)
-            if m1:
-                nhours = int(self.timeframe.replace('H', ''))
-                self.delta = timedelta(hours=nhours)
+            self.delta = timedelta(hours=int(self.timeframe[1:]))
         if not clist:
             self.init_clist()
         else:

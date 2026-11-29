@@ -39,3 +39,20 @@ def test_fetch_by_end(seglist_pickled):
     s = seglist_pickled.fetch_by_end(adt)
 
     assert s.end() == adt
+
+
+def test_iteration_and_indexing(seglist_pickled):
+    segments = list(seglist_pickled)
+    assert len(segments) == len(seglist_pickled) == len(seglist_pickled.slist)
+    assert seglist_pickled[0] is seglist_pickled.slist[0]
+    assert seglist_pickled[-1] is segments[-1]
+
+
+def test_pickle_round_trip(seglist_pickled, tmp_path):
+    from forex.segment import SegmentList
+
+    path = seglist_pickled.pickle_dump(str(tmp_path / "seglist.pckl"))
+    loaded = SegmentList.pickle_load(path)
+    assert len(loaded) == len(seglist_pickled)
+    assert loaded.start() == seglist_pickled.start()
+    assert loaded.end() == seglist_pickled.end()
