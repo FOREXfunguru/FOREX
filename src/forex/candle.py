@@ -11,7 +11,7 @@ import pandas as pd
 import matplotlib
 from pandas.plotting import register_matplotlib_converters
 
-from forex.utils import try_parsing_date, calculate_pips
+from forex.utils import try_parsing_date, calculate_pips, pip_location
 from forex.params import clist_params
 
 register_matplotlib_converters()
@@ -355,12 +355,7 @@ class CandleList(object):
         start_cl = self.candles[0]
         end_cl = self.candles[-1]
 
-        (first, second) = self.instrument.split("_")
-        round_number = None
-        if first == "JPY" or second == "JPY":
-            round_number = 2
-        else:
-            round_number = 4
+        round_number = -pip_location(self.instrument)
 
         start_price = round(float(start_cl.c), round_number)
         end_price = round(float(end_cl.c), round_number)

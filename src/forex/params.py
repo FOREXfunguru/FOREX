@@ -22,6 +22,10 @@ class tjournal_params:
         'RR,SR,tot_SR,rank_selSR,entry_time,outcome,pips,SLdiff,lasttime,' \
         'pivots, pivots_lasttime,total_score,score_lasttime,score_pivot,' \
         'score_pivot_lasttime,trend_i,entry_onrsi,pips_c_trend,max_min_rsi'
+    # Time zone of the times written in journals run by journal_runner
+    # (forex-journal): an IANA name such as Europe/London or UTC. OANDA's
+    # candles are in UTC; journal times are converted to UTC to match them.
+    timezone: str = 'Europe/London'
 
 
 @dataclass

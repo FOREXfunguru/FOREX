@@ -32,3 +32,13 @@ def test_get_cross_time(clO_pickled, clist_ix, price, dt):
 def test_init_rejects_invalid_instrument(instrument):
     with pytest.raises(ValueError, match="Invalid instrument"):
         HArea(price=0.7, instrument=instrument, granularity="D", pips=30)
+
+
+@pytest.mark.parametrize("instrument,price,upper,lower", [
+    ("AUD_USD", 0.71234, 0.7153, 0.7093),
+    ("USD_JPY", 110.123, 110.42, 109.82),
+    ("USD_THB", 31.0712, 31.37, 30.77),    # pip 0.01, like JPY
+])
+def test_area_width_uses_the_pip_size(instrument, price, upper, lower):
+    area = HArea(price=price, instrument=instrument, granularity="D", pips=30)
+    assert (area.upper, area.lower) == (pytest.approx(upper), pytest.approx(lower))

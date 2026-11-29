@@ -79,6 +79,7 @@ Some consequences of working this way:
 | Name | Used for |
 |---|---|
 | `colnames` | comma-separated list of columns that `TradeJournal.write_tradelist` writes |
+| `timezone` | time zone of the times in journals run with `forex-journal` / `run_journal`; `Europe/London` by default. Use `UTC` for journals written in UTC; `--timezone` overrides it per run (see [Time zones](trading-journal.md#time-zones)) |
 
 ## API settings
 
