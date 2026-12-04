@@ -1,9 +1,8 @@
 import pytest
 import logging
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from forex.api.oanda.connect import Connect
-from forex.trading_journal.trade_utils import process_start
 
 
 @pytest.fixture
@@ -87,14 +86,14 @@ def test_validate_datetime():
 
 @pytest.mark.live
 def test_query_in_future():
-    """Query with a future datetime. Depends on today's date, so it runs
-    against the real API instead of saved responses."""
-    timeframe = "D"
-    now = datetime.now()
-    aligned_start = process_start(dt=now, timeframe=timeframe).isoformat().split(".")[0]
+    """Query from a time in the future: OANDA rejects it (HTTP 400) and
+    query returns no candles. Depends on today's date, so it runs against
+    the real API instead of saved responses."""
+    tomorrow = datetime.now(timezone.utc) + timedelta(days=1)
+    start = tomorrow.replace(tzinfo=None, microsecond=0).isoformat()
 
-    conn = Connect(instrument="AUD_USD", granularity=timeframe)
-    assert conn.query(aligned_start, count=1).candles == []
+    conn = Connect(instrument="AUD_USD", granularity="D")
+    assert conn.query(start, count=1).candles == []
 
 
 date_data = [
