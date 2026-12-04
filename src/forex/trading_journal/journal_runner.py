@@ -19,13 +19,14 @@ Or from the command line:
     forex-journal trades.csv -o results.csv
 """
 import argparse
+import copy
 import logging
 import numbers
 import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Union
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pandas as pd
@@ -33,7 +34,8 @@ import requests
 
 from forex.api.oanda.connect import Connect, OandaAPIError, OandaAuthError
 from forex.candle import Candle, CandleList
-from forex.params import tjournal_params, trade_management_params
+from forex.divergence import RSI_WARMUP, DivergenceParams, detect_divergence
+from forex.params import clist_params, tjournal_params, trade_management_params
 from forex.trading_journal.open_trade import (AwareTrade, BreakEvenTrade,
                                               FixedTrade, TrackingAwareTrade,
                                               TrackingTrade, UnawareTrade)
@@ -74,6 +76,14 @@ PRICES = {"mid": "M", "bidask": "MBA"}
 # Columns added to the journal by run_journal
 RESULT_COLUMNS = ["entered", "entry_time", "exit_reason", "exit_price",
                   "exit_time", "pips", "both_hit"]
+
+# Columns added by run_journal with divergence=True: whether there was a
+# regular RSI divergence at the trade's start, "Y" or "N" (see
+# forex.divergence), on the trade's own timeframe and on the daily chart. The
+# suffix keeps them apart from a journal's own divergence columns.
+DIVERGENCE_SUFFIX = "_calc"
+DIVERGENCE_COLUMNS = [f"divergence{DIVERGENCE_SUFFIX}",
+                      f"divergence_D{DIVERGENCE_SUFFIX}"]
 
 # Smaller candles used to decide whether the SL or the TP came first when a
 # candle touches both
@@ -641,9 +651,12 @@ def _merge(windows: List[Tuple[datetime, datetime]],
 
 
 def _prefetch(df: pd.DataFrame, fetcher: CandleFetcher, strategy: str,
-              expires: int, max_candles: int) -> None:
+              expires: int, max_candles: int,
+              divergence: Optional[DivergenceParams] = None) -> None:
     """Download every pair and timeframe the journal needs, merging the
-    ranges of trades that are close in time into one download."""
+    ranges of trades that are close in time into one download. With
+    'divergence', also the candles before each start that detecting it
+    needs."""
     needed: Dict[Tuple[str, str], List[Tuple[datetime, datetime]]] = {}
     for _, row in df.iterrows():
         window = _window(_utc_start(row), row["timeframe"], expires, max_candles)
@@ -652,6 +665,10 @@ def _prefetch(df: pd.DataFrame, fetcher: CandleFetcher, strategy: str,
             timeframes.append(trade_management_params.clisttm_tf)
         for tf in timeframes:
             needed.setdefault((row["pair"], tf), []).append(window)
+        if divergence is not None:
+            for tf in _divergence_timeframes(row["timeframe"]):
+                needed.setdefault((row["pair"], tf), []).append(
+                    _divergence_window(_utc_start(row), tf, divergence))
     for (pair, tf), windows in needed.items():
         gap = candle_period(tf) * 1000
         for s, e in _merge(windows, gap):
@@ -698,6 +715,48 @@ def _aligned_start(start: datetime, clist: CandleList, period: timedelta) -> dat
 def _utc_start(row) -> datetime:
     """A loaded row's start in UTC (rows without start_utc are UTC already)."""
     return row["start_utc"] if "start_utc" in row.index else row["start"]
+
+
+# RSI divergence at the start
+
+def _divergence_timeframes(timeframe: str) -> List[str]:
+    """The timeframes of DIVERGENCE_COLUMNS for a trade on 'timeframe': its
+    own, then daily (once for a daily trade)."""
+    return [timeframe] if timeframe == "D" else [timeframe, "D"]
+
+
+def _divergence_window(start: datetime, timeframe: str,
+                       params: DivergenceParams) -> Tuple[datetime, datetime]:
+    """Time range of candles needed to detect divergence at 'start': the
+    lookback, and the RSI's warm-up before it, doubled to allow for weekends
+    and holidays."""
+    period = candle_period(timeframe)
+    return start - period * (params.lookback + RSI_WARMUP) * 2, start
+
+
+def divergence_at(row, fetcher: CandleFetcher, timeframe: str,
+                  params: Optional[DivergenceParams] = None) -> Optional[str]:
+    """Whether there was a regular RSI divergence at a loaded journal row's
+    start on 'timeframe' (see forex.divergence): "Y" or "N", or None if
+    there aren't enough candles before the start to tell."""
+    params = params or DivergenceParams()
+    pair, start = row["pair"], _utc_start(row)
+    period = candle_period(timeframe)
+    w_start, w_end = _divergence_window(start, timeframe, params)
+    # copies: calc_rsi writes to the candles, which the fetcher shares
+    candles = [copy.copy(c) for c in
+               fetcher.candles(pair, timeframe, w_start, w_end).candles]
+    completed = sum(1 for c in candles if c.time + period <= start)
+    if completed < params.lookback + clist_params.rsi_period:
+        return None
+    clist = CandleList(instrument=pair, granularity=timeframe, candles=candles)
+    clist.calc_rsi()
+    result = detect_divergence(clist.candles, start, row["type"], pair,
+                               timeframe, params)
+    j_logger.debug(f"{pair} {start:%Y-%m-%d %H:%M} {timeframe} divergence: "
+                   f"{result.reason}; previous {result.previous}, "
+                   f"current {result.current}")
+    return "Y" if result.divergence else "N"
 
 
 def run_trade(row, fetcher: CandleFetcher, strategy: str = "fixed",
@@ -775,7 +834,8 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                 only=None,
                 strategy_column: Optional[str] = None,
                 timezone: Optional[str] = None,
-                prices: str = "mid") -> pd.DataFrame:
+                prices: str = "mid",
+                divergence: Union[bool, DivergenceParams] = True) -> pd.DataFrame:
     """Replay every trade in a journal against OANDA prices.
 
     Arguments:
@@ -803,6 +863,11 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                 long's entry and a short's SL and TP, the bid for a short's
                 entry and a long's SL and TP. Trade management (moving the
                 SL) uses mid prices either way.
+        divergence: add DIVERGENCE_COLUMNS, whether there was a regular RSI
+                    divergence at each trade's start (see forex.divergence),
+                    with the default settings, or with those of a
+                    DivergenceParams given here. False skips them and the
+                    downloads they need.
 
     Returns:
         The journal, starting with its id and pair columns (a trade without
@@ -817,6 +882,10 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
             exit_time    open time of the candle where the trade ended
             pips         profit, or loss if negative
             both_hit     whether one candle touched both the SL and the TP
+        and, with 'divergence', DIVERGENCE_COLUMNS:
+            divergence_calc    "Y" or "N": divergence on the trade's timeframe
+            divergence_D_calc  "Y" or "N": divergence on the daily chart
+        Each is empty when there aren't enough candles before the start.
     """
     if strategy not in STRATEGIES:
         raise ValueError(f"Unknown strategy {strategy!r}: use one of "
@@ -836,11 +905,21 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
     # the strategies read numperiods from the shared parameters
     saved = trade_management_params.numperiods
     trade_management_params.numperiods = max_candles
+    if isinstance(divergence, DivergenceParams):
+        div_params = divergence
+    else:
+        div_params = DivergenceParams() if divergence else None
     try:
-        _prefetch(df, fetcher, strategy, expires, max_candles)
+        _prefetch(df, fetcher, strategy, expires, max_candles, div_params)
         rows = [run_trade(row, fetcher, strategy, expires, max_candles, zone,
                           prices)
                 for _, row in df.iterrows()]
+        if div_params is not None:
+            for row, (_, journal_row) in zip(rows, df.iterrows()):
+                values = {tf: divergence_at(journal_row, fetcher, tf, div_params)
+                          for tf in _divergence_timeframes(journal_row["timeframe"])}
+                row[DIVERGENCE_COLUMNS[0]] = values[journal_row["timeframe"]]
+                row[DIVERGENCE_COLUMNS[1]] = values["D"]
     finally:
         trade_management_params.numperiods = saved
 
@@ -856,8 +935,9 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
     # id and pair first, then the journal's other columns as they were
     results = results[["id", "pair"] + [c for c in results.columns
                                         if c not in ("id", "pair")]]
-    computed = pd.DataFrame(rows, index=df.index, columns=RESULT_COLUMNS)
-    for col in RESULT_COLUMNS:
+    added = RESULT_COLUMNS + (DIVERGENCE_COLUMNS if div_params is not None else [])
+    computed = pd.DataFrame(rows, index=df.index, columns=added)
+    for col in added:
         results[col] = computed[col]
     results["pips"] = pd.to_numeric(results["pips"])
     results["exit_price"] = pd.to_numeric(results["exit_price"])
@@ -970,6 +1050,11 @@ def main(argv=None) -> int:
                         help="prices to check the entry, SL and TP on: mid "
                              "(default) or bidask, the bid or ask each order "
                              "fills on")
+    parser.add_argument("--no-divergence", action="store_true",
+                        help="don't add the divergence_calc and "
+                             "divergence_D_calc columns (RSI divergence at "
+                             "each trade's start), saving the downloads they "
+                             "need")
     parser.add_argument("--timezone", default=tjournal_params.timezone,
                         metavar="ZONE",
                         help="time zone of the journal's times, e.g. "
@@ -1030,7 +1115,8 @@ def _main(args) -> int:
                               max_candles=args.max_candles,
                               sheet_name=args.sheet, only=args.only,
                               strategy_column=args.strategy_column,
-                              timezone=args.timezone, prices=args.prices)
+                              timezone=args.timezone, prices=args.prices,
+                              divergence=not args.no_divergence)
     except (JournalError, OandaAuthError, OandaAPIError, FileNotFoundError,
             requests.exceptions.ConnectionError) as err:
         print(f"error: {err}", file=sys.stderr)

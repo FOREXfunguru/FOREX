@@ -23,7 +23,7 @@ strat
 cont          1        1   1   0        0     0            0    100.00           1  444.0
 counter       3        3   2   1        0     0            0     66.67           2  275.0
 
-Times are UTC time. Results written to results.csv
+Times are UTC time; prices are mid. Results written to results.csv
 ```
 
 The times in this example were copied from a chart showing UTC, hence `--timezone UTC`. Journals are read in UK time by default: see [Time zones](#time-zones).
@@ -99,8 +99,49 @@ The results file is your journal, with `id` and `pair` as its first two columns,
 | `exit_time` | open time of the candle where the trade ended (the minute, if it ended in its entry candle), in the journal's time zone |
 | `pips` | profit, or loss if negative |
 | `both_hit` | whether one candle touched both the SL and the TP |
+| `divergence_calc` | `Y` or `N`: whether there was an RSI divergence at `start` on the trade's timeframe (see [RSI divergence](#rsi-divergence)) |
+| `divergence_D_calc` | the same on the daily chart |
 
 Apart from the entry minute, times are candle open times, not the exact moment the price crossed.
+
+### RSI divergence
+
+`divergence_calc` and `divergence_D_calc` say whether there was a regular RSI divergence when the trade started: on the trade's own timeframe, and on the daily chart. The `_calc` suffix keeps them apart from divergence columns you fill in by hand. A cell is empty when OANDA has too few candles before `start` to tell.
+
+- **Bearish, for a short:** price makes a higher high while the RSI (14 periods, on closes) makes a lower high. **Bullish, for a long:** price makes a lower low while the RSI makes a higher low.
+- **The current swing** is the highest high (short) or lowest low (long) of the last 8 completed candles before `start`. The candle containing `start` hasn't closed, so it isn't used: nothing from after the entry is.
+- **The previous swing** is a swing high (low) in the 150 candles before `start`, at least 5 candles before the current one, with the RSI overbought, 70 or more, for a short (oversold, 30 or less, for a long). A swing high is a candle higher than the 2 candles on each side. If several qualify, it's the one with the most extreme RSI.
+- **Near double tops and bottoms count:** the current swing may fall short of the previous one by up to 20 pips on H8 (and timeframes other than D) and 40 pips on D.
+- **A swing's RSI** is the most extreme within one candle either side, since the RSI can peak a candle before or after the price.
+
+These settings agreed best with hand-made labels on 88 H8 trades: 77 of 88 on H8 and 78 of 87 on daily. `DivergenceParams` changes them (see [Configuration](configuration.md#divergenceparams-rsi-divergence)).
+
+To see the two swings, for example to check a trade on a chart, call `detect_divergence` on candles with their RSI. They need to start at least 400 candles before the trade: the lookback, plus 250 for the RSI to settle.
+
+```python
+from datetime import datetime
+
+from forex.api.oanda.connect import Connect
+from forex.divergence import detect_divergence
+
+clist = Connect(instrument="GBP_AUD", granularity="H12").query(
+    "2017-11-01T00:00:00", "2018-10-11T21:00:00")
+clist.calc_rsi()
+result = detect_divergence(clist.candles, datetime(2018, 10, 11, 21), "short",
+                           "GBP_AUD", "H12")
+print(result.divergence, result.reason)
+print(result.previous)
+print(result.current)
+```
+```
+True divergence
+Swing(time=datetime.datetime(2018, 9, 11, 9, 0), price=1.83772, rsi=77.27)
+Swing(time=datetime.datetime(2018, 10, 10, 21, 0), price=1.87331, rsi=72.3)
+```
+
+The high of 10 October (1.87331) is above that of 11 September (1.83772), while the RSI is lower (72.3 against 77.27). Times are UTC, and `start` must be in UTC too.
+
+Divergence needs about 800 candles before each start, on the trade's timeframe and on D. They're downloaded in bulk with the rest, which adds one request per pair for trades that aren't daily. `--no-divergence` (`divergence=False` in Python) leaves the columns out and skips those downloads.
 
 ### Time zones
 
@@ -164,7 +205,7 @@ The results file and the summary then contain just those trades.
 
 ### Fewer API calls
 
-Candles are downloaded in bulk and kept in memory: trades on the same pair and timeframe that are close in time share one download. The 4-trade journal above takes 4 requests with `--strategy fixed`, and 8 with a strategy that also needs H8 candles. Replaying the same trades with `TradeJournal` takes 49 requests.
+Candles are downloaded in bulk and kept in memory: trades on the same pair and timeframe that are close in time share one download. The 4-trade journal above takes 9 requests with `--strategy fixed`: one per pair and timeframe, including the daily candles for the H12 trade's divergence, and one per trade for the minute candles of its entry candle. It takes 13 with a strategy that also needs H8 candles, and 8 and 12 with `--no-divergence`. Replaying the same trades with `TradeJournal` takes 49 requests.
 
 To avoid downloads altogether, give `run_journal` a `CandleFetcher` that already holds your candles:
 

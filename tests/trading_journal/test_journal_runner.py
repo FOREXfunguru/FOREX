@@ -182,15 +182,19 @@ def candles(rows, start=START, step=dt.timedelta(days=1), granularity="D"):
 
 def offline_fetcher(*clists):
     """A fetcher that already holds 'clists' and won't call the API. Pairs
-    given no 1-minute candles get none, so whole candles are used."""
+    given no 1-minute candles get none, so whole candles are used; pairs
+    given no daily candles get none, so there's no daily divergence."""
     fetcher = CandleFetcher()
     for clist in clists:
         fetcher.add(clist, start=dt.datetime(2000, 1, 1),
                     end=dt.datetime(2030, 1, 1))
     for pair in {c.instrument for c in clists}:
-        if not any(c.instrument == pair and c.granularity == "M1" for c in clists):
-            fetcher.add(CandleList(instrument=pair, granularity="M1"),
-                        start=dt.datetime(2000, 1, 1), end=dt.datetime(2030, 1, 1))
+        for granularity in ("M1", "D"):
+            if not any(c.instrument == pair and c.granularity == granularity
+                       for c in clists):
+                fetcher.add(CandleList(instrument=pair, granularity=granularity),
+                            start=dt.datetime(2000, 1, 1),
+                            end=dt.datetime(2030, 1, 1))
     return fetcher
 
 
@@ -330,9 +334,10 @@ def test_sample_journal(sample_csv, strategy, expected):
     fetcher = CandleFetcher()
     results = run_journal(sample_csv, strategy=strategy, fetcher=fetcher)
     assert list(zip(results["exit_reason"], results["pips"])) == expected
-    # 4 trades on 4 pairs: 1 request per pair and timeframe, plus 1 per
-    # trade for the 1-minute candles of its entry candle
-    assert fetcher.requests == (4 if strategy == "fixed" else 8) + 4
+    # 4 trades on 4 pairs: 1 request per pair and timeframe, including the
+    # daily candles for the H12 trade's divergence, plus 1 per trade for the
+    # 1-minute candles of its entry candle
+    assert fetcher.requests == (5 if strategy == "fixed" else 9) + 4
 
 
 def test_summarise_by_strat(sample_csv):
@@ -350,8 +355,13 @@ def test_results_written(sample_csv, tmp_path, suffix):
     run_journal(sample_csv, output=output, fetcher=CandleFetcher())
     read = pd.read_csv if suffix == ".csv" else pd.read_excel
     written = read(output)
-    assert list(written.columns[-7:]) == runner.RESULT_COLUMNS
+    assert list(written.columns[-9:]) == (runner.RESULT_COLUMNS
+                                          + runner.DIVERGENCE_COLUMNS)
     assert written["exit_reason"].tolist() == ["TP", "TP", "TP", "SL"]
+    # on the trade's timeframe (H12 for the first trade, D for the others)
+    # and on the daily chart
+    assert written[runner.DIVERGENCE_COLUMNS].values.tolist() == [
+        ["Y", "Y"], ["Y", "Y"], ["N", "N"], ["N", "N"]]
 
 
 def test_unknown_strategy(sample_csv):
@@ -1066,7 +1076,99 @@ def test_prices_validation(tmp_path):
 
 def test_sample_journal_bidask(sample_csv, tmp_path, capsys):
     output = tmp_path / "out.csv"
-    assert main([str(sample_csv), "-o", str(output), "--prices", "bidask"]) == 0
+    # without divergence, which uses mid prices only
+    assert main([str(sample_csv), "-o", str(output), "--prices", "bidask",
+                 "--no-divergence"]) == 0
     assert "prices are bid/ask" in capsys.readouterr().out
     results = pd.read_csv(output)
     assert results["exit_reason"].tolist() == ["TP", "TP", "TP", "SL"]
+
+
+# RSI divergence at the start
+
+def moves_to_candles(moves, start, step, granularity, p0=0.7000):
+    """AUD_USD candles whose closes move by 'moves', with 2-pip wicks"""
+    out, o = [], p0
+    for i, m in enumerate(moves):
+        c = round(o + m, 5)
+        out.append(Candle(time=(start + step * i).isoformat(), o=o,
+                          h=round(max(o, c) + 0.0002, 5),
+                          l=round(min(o, c) - 0.0002, 5), c=c))
+        o = c
+    return CandleList(instrument="AUD_USD", granularity=granularity,
+                      candles=out)
+
+
+QUIET_MOVES = [0.0005, -0.0005] * 100
+# a strong rally (RSI 90), a pullback, then a choppy climb to a higher high
+# with a lower RSI (70): a bearish divergence
+BEARISH_MOVES = (QUIET_MOVES + [0.0020] * 10 + [-0.0015] * 10
+                 + [0.0025, -0.0008] * 10)
+H8_STEP = dt.timedelta(hours=8)
+H8_FROM = dt.datetime(2019, 1, 1, 6)
+# inside the bar after the divergence, which isn't used as it hasn't closed
+DIV_START = H8_FROM + H8_STEP * len(BEARISH_MOVES) + dt.timedelta(minutes=30)
+
+
+def divergence_journal(tmp_path, fetcher, **kwargs):
+    early = H8_FROM + H8_STEP * 100       # 100 bars in: too few to tell
+    body = (f"short,AUD_USD,H8,{DIV_START},short,0.8000,0.8100,0.7000\n"
+            f"long,AUD_USD,H8,{DIV_START},long,0.6000,0.5900,0.7000\n"
+            f"early,AUD_USD,H8,{early},short,0.8000,0.8100,0.7000\n")
+    path = write_csv(tmp_path, body, header=TZ_HEADER)
+    return run_journal(path, fetcher=fetcher, **kwargs)
+
+
+def divergence_fetcher():
+    h8 = moves_to_candles(BEARISH_MOVES + [0.0] * 5, H8_FROM, H8_STEP, "H8")
+    # a quiet daily chart: no overbought or oversold swing
+    daily = moves_to_candles(QUIET_MOVES * 2, DIV_START - dt.timedelta(days=400),
+                             dt.timedelta(days=1), "D")
+    return offline_fetcher(h8, daily)
+
+
+def test_divergence_columns(tmp_path):
+    fetcher = divergence_fetcher()
+    results = divergence_journal(tmp_path, fetcher).set_index("id")
+    assert list(results.columns[-2:]) == runner.DIVERGENCE_COLUMNS
+    got = {i: tuple(None if pd.isna(v) else v for v in row)
+           for i, row in results[runner.DIVERGENCE_COLUMNS].iterrows()}
+    assert got == {"short": ("Y", "N"),     # bearish divergence on H8 only
+                   "long": ("N", "N"),      # no oversold swing to compare
+                   "early": (None, "N")}    # too few H8 candles to tell
+    # the RSI is calculated on copies: the fetcher's candles are left alone
+    h8 = fetcher.candles("AUD_USD", "H8", H8_FROM, DIV_START)
+    assert all(getattr(c, "rsi", None) is None for c in h8.candles)
+
+
+def test_divergence_settings(tmp_path):
+    from forex.divergence import DivergenceParams
+
+    # 20 candles back, the rally's overbought high is out of reach; and 100
+    # candles of history are now enough
+    results = divergence_journal(tmp_path, divergence_fetcher(),
+                                 divergence=DivergenceParams(lookback=20))
+    assert results[runner.DIVERGENCE_COLUMNS[0]].tolist() == ["N", "N", "N"]
+
+
+def test_no_divergence(tmp_path, monkeypatch):
+    # no daily candles and no API: divergence=False mustn't need them
+    fetcher = CandleFetcher()
+    for clist in (moves_to_candles(BEARISH_MOVES + [0.0] * 5, H8_FROM, H8_STEP, "H8"),
+                  CandleList(instrument="AUD_USD", granularity="M1")):
+        fetcher.add(clist, start=dt.datetime(2000, 1, 1),
+                    end=dt.datetime(2030, 1, 1))
+
+    def fail(*args, **kwargs):
+        raise AssertionError("no download expected")
+    monkeypatch.setattr(runner.Connect, "query", fail)
+    results = divergence_journal(tmp_path, fetcher, divergence=False)
+    assert not set(runner.DIVERGENCE_COLUMNS) & set(results.columns)
+    assert list(results.columns[-7:]) == runner.RESULT_COLUMNS
+
+
+def test_cli_no_divergence(sample_csv, tmp_path):
+    output = tmp_path / "out.csv"
+    assert main([str(sample_csv), "-o", str(output), "--no-divergence"]) == 0
+    written = pd.read_csv(output)
+    assert not set(runner.DIVERGENCE_COLUMNS) & set(written.columns)

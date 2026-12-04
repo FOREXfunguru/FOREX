@@ -81,6 +81,32 @@ Some consequences of working this way:
 | `colnames` | comma-separated list of columns that `TradeJournal.write_tradelist` writes |
 | `timezone` | time zone of the times in journals run with `forex-journal` / `run_journal`; `Europe/London` by default. Use `UTC` for journals written in UTC; `--timezone` overrides it per run (see [Time zones](trading-journal.md#time-zones)) |
 
+## `DivergenceParams`: RSI divergence
+
+The settings of `detect_divergence` (see [RSI divergence](trading-journal.md#rsi-divergence)) are in `forex/divergence.py`. Unlike the classes above, you create an instance and pass it, so a change applies only where you pass it:
+
+```python
+from forex.divergence import DivergenceParams
+from forex.trading_journal.journal_runner import run_journal
+
+results = run_journal("trades.csv", divergence=DivergenceParams(lookback=200))
+```
+
+| Name | Default | Used for |
+|---|---|---|
+| `lookback` | `150` | candles before the start searched for the previous swing (about 10 weeks of H8, 7 months of D) |
+| `pivot_width` | `2` | a swing high (low) is higher (lower) than this many candles on each side |
+| `current_bars` | `8` | the current swing is the extreme of this many completed candles before the start |
+| `min_gap` | `5` | minimum number of candles between the previous and the current swing |
+| `previous` | `"strongest"` | which qualifying swing is the previous one: `"strongest"` (the most extreme RSI), `"prominent"` (the highest high or lowest low) or `"recent"` |
+| `rsi_window` | `1` | a swing's RSI is the most extreme within this many candles either side |
+| `rsi_margin` | `0` | how much lower (short) or higher (long) than the previous one the current RSI must be, besides strictly |
+| `tolerance_by_timeframe` | `{"H8": 20, "D": 40}` | pips the current swing may fall short of the previous one and still count; 20 for timeframes not listed |
+| `price_tolerance_pips` | `None` | one tolerance for every timeframe, replacing `tolerance_by_timeframe`. `0` counts canonical divergences only |
+| `include_start_bar` | `False` | also use the candle containing the start, which hasn't closed |
+
+The overbought and oversold levels, 70 and 30, are fixed: `OVERBOUGHT` and `OVERSOLD` in the same module.
+
 ## API settings
 
 `forex/api/params.py` defines the OANDA API settings, read the same way as above:
