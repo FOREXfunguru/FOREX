@@ -101,6 +101,7 @@ The results file is your journal, with `id` and `pair` as its first two columns,
 | `both_hit` | whether one candle touched both the SL and the TP |
 | `divergence_calc` | `Y` or `N`: whether there was an RSI divergence at `start` on the trade's timeframe (see [RSI divergence](#rsi-divergence)) |
 | `divergence_D_calc` | the same on the daily chart |
+| `ic_calc` | open time of the trade's [indecision candle](#indecision-candle-ic), in the journal's time zone; empty when no candle qualifies |
 
 Apart from the entry minute, times are candle open times, not the exact moment the price crossed.
 
@@ -138,6 +139,8 @@ The IC of this short is a reversal candle: a red candle reaching above the level
 - **`pair`** is needed with `sr`, for the pip size.
 - **`ICParams`** changes the settings: `bars` (8), `max_body` (25), `sr_pips` (15) and `reversals` (`True`). The defaults pick the ICs marked by hand on eight H8 trades.
 - **`Candle.indecision_c`** is a different, stricter test of shape alone: a body of at most `gparams.ic_perc` (20%) of the range.
+
+`forex-journal` adds the IC to the results as `ic_calc`: its open time, in the journal's time zone. Your `SR` column, if the journal has one, sets the HArea; without it, only the doji and reversal checks apply. It needs no extra downloads when divergence is on. `--no-ic` (`ic=False` in Python) leaves the column out, and `run_journal(..., ic=ICParams(...))` uses other settings.
 
 ### RSI divergence
 
