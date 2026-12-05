@@ -104,12 +104,38 @@ The results file is your journal, with `id` and `pair` as its first two columns,
 
 Apart from the entry minute, times are candle open times, not the exact moment the price crossed.
 
+### Indecision candle (IC)
+
+The **indecision candle (IC)** is the candle where the move into a trade's level stalled before the trade: the highest high of the last 8 completed candles before `start` for a short, the lowest low for a long. Buyers and sellers fought over the level there, so it usually has long wicks and a small body, a doji or spinning top. The candle containing `start` hasn't closed yet, so it can't be the IC.
+
+```python
+from datetime import datetime
+
+from forex.api.oanda.connect import Connect
+from forex.indecision import find_ic
+from forex.params import gparams
+
+clist = Connect(instrument="GBP_AUD", granularity="H12").query(
+    "2018-09-20T21:00:00", "2018-10-11T21:00:00")
+ic = find_ic(clist.candles, datetime(2018, 10, 11, 21), "short", "H12")
+print(ic.time, ic.o, ic.h, ic.l, ic.c)
+print(ic.perc_body, ic.indecision_c(gparams.ic_perc))
+```
+```
+2018-10-10 21:00:00 1.87155 1.87331 1.86007 1.86147
+76.13 False
+```
+
+`find_ic` picks the IC by its position, not its shape, so it isn't always a doji. Here the highest candle has a long upper wick but a large bearish body, 76% of its range. `indecision_c` checks the shape: it's `True` when the body is at most `gparams.ic_perc` (20%) of the range. Pass `bars=` to look at more or fewer candles. Times are UTC, and `start` must be in UTC too.
+
+The IC is also the current swing in the RSI divergence below.
+
 ### RSI divergence
 
 `divergence_calc` and `divergence_D_calc` say whether there was a regular RSI divergence when the trade started: on the trade's own timeframe, and on the daily chart. The `_calc` suffix keeps them apart from divergence columns you fill in by hand. A cell is empty when OANDA has too few candles before `start` to tell.
 
 - **Bearish, for a short:** price makes a higher high while the RSI (14 periods, on closes) makes a lower high. **Bullish, for a long:** price makes a lower low while the RSI makes a higher low.
-- **The current swing** is the highest high (short) or lowest low (long) of the last 8 completed candles before `start`. The candle containing `start` hasn't closed, so it isn't used: nothing from after the entry is.
+- **The current swing** is the [indecision candle](#indecision-candle-ic): the highest high (short) or lowest low (long) of the last 8 completed candles before `start`. The candle containing `start` hasn't closed, so it isn't used: nothing from after the entry is.
 - **The previous swing** is a swing high (low) in the 150 candles before `start`, at least 5 candles before the current one, with the RSI overbought, 70 or more, for a short (oversold, 30 or less, for a long). A swing high is a candle higher than the 2 candles on each side. If several qualify, it's the one with the most extreme RSI.
 - **Near double tops and bottoms count:** the current swing may fall short of the previous one by up to 20 pips on H8 (and timeframes other than D) and 40 pips on D.
 - **A swing's RSI** is the most extreme within one candle either side, since the RSI can peak a candle before or after the price.

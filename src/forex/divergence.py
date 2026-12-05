@@ -10,9 +10,10 @@ tolerance of 0 only canonical divergences count.
 
 The two swings compared are:
 
-- the current swing: the highest high (short) or lowest low (long) of the
-  last few completed bars before the trade starts. At entry the latest swing
-  isn't confirmed yet, so no bar after the start is used.
+- the current swing: the indecision candle (IC, see forex.indecision), the
+  highest high (short) or lowest low (long) of the last few completed bars
+  before the trade starts. At entry the latest swing isn't confirmed yet, so
+  no bar after the start is used.
 - the previous swing: a confirmed pivot, a bar whose high (low) is the
   extreme of the 'pivot_width' bars on each side, within the 'lookback' bars
   before the start and at least 'min_gap' bars before the current swing.
@@ -37,7 +38,8 @@ from datetime import datetime
 from typing import Dict, List, Optional
 
 from forex.candle import Candle
-from forex.utils import periodToDelta, pip_size
+from forex.indecision import completed_candles, swing_index
+from forex.utils import pip_size
 
 # The previous swing's RSI must be at least OVERBOUGHT for a short, or at most
 # OVERSOLD for a long
@@ -69,7 +71,7 @@ class DivergenceParams:
     lookback: int = 150
     # bars on each side a pivot must be the extreme of
     pivot_width: int = 2
-    # completed bars before the start the current swing is taken from
+    # completed bars before the start the current swing (the IC) is taken from
     current_bars: int = 8
     # minimum bars between the previous and the current swing
     min_gap: int = 5
@@ -123,16 +125,6 @@ class DivergenceResult:
     reason: str
 
 
-def _bars_before(candles: List[Candle], start: datetime, timeframe: str,
-                 include_start_bar: bool) -> List[Candle]:
-    """The bars available at 'start': completed ones, plus optionally the one
-    containing 'start'."""
-    period = periodToDelta(1, timeframe)
-    if include_start_bar:
-        return [c for c in candles if c.time <= start]
-    return [c for c in candles if c.time + period <= start]
-
-
 def _rsi_at(bars: List[Candle], i: int, window: int, side: str) -> Optional[float]:
     """The RSI at bar i, or its extreme within 'window' bars (only bars
     available, i.e. in 'bars')."""
@@ -166,7 +158,7 @@ def detect_divergence(candles: List[Candle], start: datetime, type: str,
     if type not in ("short", "long"):
         raise ValueError(f"type must be 'short' or 'long', got {type!r}")
     side = "high" if type == "short" else "low"
-    bars = _bars_before(candles, start, timeframe, p.include_start_bar)
+    bars = completed_candles(candles, start, timeframe, p.include_start_bar)
     bars = bars[-p.lookback:]
     if len(bars) < max(p.current_bars, 2 * p.pivot_width + 1):
         return DivergenceResult(False, None, None, "not enough bars")
@@ -178,12 +170,9 @@ def detect_divergence(candles: List[Candle], start: datetime, type: str,
         """a strictly beyond b in the direction of the swing"""
         return a > b if side == "high" else a < b
 
-    # current swing: the extreme of the last 'current_bars' bars
+    # current swing: the IC, the extreme of the last 'current_bars' bars
     first_current = len(bars) - p.current_bars
-    cur_i = first_current
-    for i in range(first_current, len(bars)):
-        if beyond(price(bars[i]), price(bars[cur_i])):
-            cur_i = i
+    cur_i = first_current + swing_index(bars[first_current:], side)
     cur_rsi = _rsi_at(bars, cur_i, p.rsi_window, side)
     if cur_rsi is None:
         return DivergenceResult(False, None, None, "no RSI at the current swing")
