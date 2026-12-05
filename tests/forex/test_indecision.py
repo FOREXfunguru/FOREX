@@ -67,7 +67,8 @@ def test_reversal_candle():
 def test_the_harea_width():
     # the doji's high is 0.5 pips under the level: inside a 1-pip area
     assert ic(params=ICParams(sr_pips=1)).time == T0 + H8 * 5
-    # a level 30 pips above it is outside a 10-pip area
+    # 12 pips above it is inside the default 15-pip area, 30 pips isn't
+    assert ic(sr=0.63870).time == T0 + H8 * 5
     assert ic(sr=0.64050) is None
     assert ic(sr=0.64050, params=ICParams(sr_pips=30)).time == T0 + H8 * 5
 

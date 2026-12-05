@@ -35,7 +35,7 @@ from forex.utils import periodToDelta, pip_size
 @dataclass
 class ICParams:
     """Settings for find_ic. The defaults pick the ICs marked by hand on
-    six H8 trades."""
+    eight H8 trades."""
     # completed candles before the start in which the IC is looked for
     bars: int = 8
     # a doji's body is at most this % of its range
@@ -44,7 +44,7 @@ class ICParams:
     reversals: bool = True
     # half-width of the HArea, in pips: the IC's range overlaps the trade's
     # S/R level +- this many pips
-    sr_pips: float = 10.0
+    sr_pips: float = 15.0
 
 
 def completed_candles(candles: List[Candle], start: datetime, timeframe: str,
