@@ -1,15 +1,18 @@
 """The indecision candle (IC) at a trade's start.
 
-The IC is the candle where the move into a trade's level stalled before the
-trade: a candle with a small body and long wicks (a doji or spinning top),
-at the trade's support/resistance level (its HArea), at the swing. Of the
-last few completed candles before the start, it's the one that:
+The IC is the candle where the move into a trade's level stalled or turned
+before the trade, at the trade's support/resistance level (its HArea). Of
+the last few completed candles before the start, the candidates are those
+that touch the HArea, coming within 'sr_pips' pips of the trade's S/R level
+if one is given, and that are either:
 
-- has a body of at most 'max_body' % of its range;
-- touches the HArea: comes within 'sr_pips' pips of the trade's S/R level,
-  if one is given;
-- of those, reaches furthest towards the swing: the highest high for a
-  short, the lowest low for a long (the latest, if several are equal).
+- a doji: a body of at most 'max_body' % of the range, with long wicks; or
+- a reversal candle: one that turns in the trade's direction, red after a
+  green candle for a short, green after a red one for a long.
+
+Of the candidates, the IC is the one reaching furthest towards the swing:
+the highest high for a short, the lowest low for a long (the latest, if
+several are equal).
 
 The candle containing the start hasn't closed when the trade is entered, so
 it's never the IC.
@@ -31,11 +34,13 @@ from forex.utils import periodToDelta, pip_size
 @dataclass
 class ICParams:
     """Settings for find_ic. The defaults pick the ICs marked by hand on
-    several H8 trades."""
+    six H8 trades."""
     # completed candles before the start in which the IC is looked for
     bars: int = 8
-    # the IC's body is at most this % of its range
-    max_body: float = 35.0
+    # a doji's body is at most this % of its range
+    max_body: float = 25.0
+    # reversal candles can be the IC too
+    reversals: bool = True
     # half-width of the HArea, in pips: the IC comes within this many pips
     # of the trade's S/R level
     sr_pips: float = 10.0
@@ -70,6 +75,13 @@ def _body_perc(c: Candle) -> float:
     return 0.0 if rng == 0 else 100 * abs(c.c - c.o) / rng
 
 
+def _reverses(c: Candle, previous: Candle, type: str) -> bool:
+    """Whether 'c' turns in the trade's direction after 'previous'"""
+    if type == "short":
+        return c.c < c.o and previous.c > previous.o
+    return c.c > c.o and previous.c < previous.o
+
+
 def find_ic(candles: List[Candle], start: datetime, type: str, timeframe: str,
             sr: Optional[float] = None, pair: Optional[str] = None,
             params: Optional[ICParams] = None) -> Optional[Candle]:
@@ -94,8 +106,11 @@ def find_ic(candles: List[Candle], start: datetime, type: str, timeframe: str,
         raise ValueError(f"type must be 'short' or 'long', got {type!r}")
     if sr is not None and pair is None:
         raise ValueError("pair is needed with sr, for the pip size")
-    recent = completed_candles(candles, start, timeframe)[-p.bars:]
-    found = [c for c in recent if _body_perc(c) <= p.max_body]
+    done = completed_candles(candles, start, timeframe)
+    first = max(0, len(done) - p.bars)
+    found = [c for i, c in enumerate(done) if i >= first and (
+        _body_perc(c) <= p.max_body
+        or (p.reversals and i > 0 and _reverses(c, done[i - 1], type)))]
     if sr is not None:
         width = p.sr_pips * pip_size(pair)
         found = [c for c in found if c.l - width <= sr <= c.h + width]

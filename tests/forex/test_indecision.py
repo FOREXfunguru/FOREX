@@ -41,10 +41,27 @@ def test_the_ic_is_the_doji_at_the_level():
     assert ic().time == T0 + H8 * 5
 
 
-def test_without_a_level_the_highest_doji():
+def test_without_a_level_the_highest_candidate():
     assert ic(sr=None).time == T0 + H8 * 5
     # a looser body limit lets the big candle in
     assert ic(sr=None, params=ICParams(max_body=80)).time == T0 + H8 * 4
+
+
+def test_reversal_candle():
+    # a red candle after a green one, at the level and higher than the doji
+    rows = ROWS[:5] + [(0.63694, 0.63750, 0.63443, 0.63714),
+                       (0.63716, 0.63765, 0.63500, 0.63520),   # 6: reversal
+                       (0.63520, 0.63600, 0.63400, 0.63450)]   # 7: forming
+    start = T0 + H8 * 7 + dt.timedelta(hours=1)
+    found = find_ic(candles(rows), start, "short", "H8", sr=SR, pair="AUD_USD")
+    assert found.time == T0 + H8 * 6
+    # without reversals, the doji
+    found = find_ic(candles(rows), start, "short", "H8", sr=SR, pair="AUD_USD",
+                    params=ICParams(reversals=False))
+    assert found.time == T0 + H8 * 5
+    # for a long, a red candle isn't a reversal
+    assert find_ic(candles(rows), start, "long", "H8", sr=0.63765,
+                   pair="AUD_USD").time == T0 + H8 * 5
 
 
 def test_the_harea_width():
@@ -74,9 +91,11 @@ def test_equal_extremes_give_the_latest_doji():
 def test_number_of_candles_looked_at():
     # the last 2 completed candles are 4 and 5; the doji is 5
     assert ic(params=ICParams(bars=2)).time == T0 + H8 * 5
-    # only candle 4: no doji
-    rows = ROWS[:5] + [ROWS[6]]
-    assert ic(rows, params=ICParams(bars=1)) is None
+    # only the last completed candle: red after green, a reversal; it's no
+    # doji, so without reversals there's no IC
+    rows = ROWS[:5] + [ROWS[6], ROWS[6]]
+    assert ic(rows, params=ICParams(bars=1)).time == T0 + H8 * 5
+    assert ic(rows, params=ICParams(bars=1, reversals=False)) is None
 
 
 def test_completed_candles():
