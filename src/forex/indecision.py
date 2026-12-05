@@ -3,8 +3,9 @@
 The IC is the candle where the move into a trade's level stalled or turned
 before the trade, at the trade's support/resistance level (its HArea). Of
 the last few completed candles before the start, the candidates are those
-that touch the HArea, coming within 'sr_pips' pips of the trade's S/R level
-if one is given, and that are either:
+that touch the HArea, the area 'sr_pips' pips either side of the trade's
+S/R level, if one is given (touching the area is enough: the candle needn't
+reach the S/R price itself), and that are either:
 
 - a doji: a body of at most 'max_body' % of the range, with long wicks; or
 - a reversal candle: one that turns in the trade's direction, red after a
@@ -41,8 +42,8 @@ class ICParams:
     max_body: float = 25.0
     # reversal candles can be the IC too
     reversals: bool = True
-    # half-width of the HArea, in pips: the IC comes within this many pips
-    # of the trade's S/R level
+    # half-width of the HArea, in pips: the IC's range overlaps the trade's
+    # S/R level +- this many pips
     sr_pips: float = 10.0
 
 
@@ -93,8 +94,8 @@ def find_ic(candles: List[Candle], start: datetime, type: str, timeframe: str,
         start: when the trade starts, in UTC like the candles
         type: "short" or "long"
         timeframe: the candles' timeframe, e.g. "H8" or "D"
-        sr: the trade's support/resistance level. If given, the IC must
-            touch its HArea.
+        sr: the trade's support/resistance level. If given, the IC's range
+            must overlap its HArea, sr +- params.sr_pips pips.
         pair: the instrument, for the pip size; needed with 'sr'
         params: ICParams; defaults if not given
 

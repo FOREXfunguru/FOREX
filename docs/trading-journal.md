@@ -106,7 +106,7 @@ Apart from the entry minute, times are candle open times, not the exact moment t
 
 ### Indecision candle (IC)
 
-The **indecision candle (IC)** is the candle where the move into a trade's level stalled or turned before the trade, at the trade's support/resistance level. `find_ic` looks at the last 8 completed candles before `start`. The candidates are those that touch the HArea, coming within 10 pips of the trade's S/R level (`sr`) if you give one, and that are either:
+The **indecision candle (IC)** is the candle where the move into a trade's level stalled or turned before the trade, at the trade's support/resistance level. `find_ic` looks at the last 8 completed candles before `start`. The candidates are those that touch the HArea, the area 10 pips either side of the trade's S/R level (`sr`), if you give one. Touching the area is enough: a candle needn't reach the S/R price itself. They must also be either:
 
 - **a doji:** a body of at most 25% of the candle's range, with long wicks; or
 - **a reversal candle:** one that turns in the trade's direction, red after a green candle for a short, green after a red one for a long.
