@@ -10,9 +10,8 @@ tolerance of 0 only canonical divergences count.
 
 The two swings compared are:
 
-- the current swing: the indecision candle (IC, see forex.indecision), the
-  highest high (short) or lowest low (long) of the last few completed bars
-  before the trade starts. At entry the latest swing isn't confirmed yet, so
+- the current swing: the highest high (short) or lowest low (long) of the
+  last few completed bars before the trade starts. At entry the latest swing isn't confirmed yet, so
   no bar after the start is used.
 - the previous swing: a confirmed pivot, a bar whose high (low) is the
   extreme of the 'pivot_width' bars on each side, within the 'lookback' bars
@@ -71,7 +70,7 @@ class DivergenceParams:
     lookback: int = 150
     # bars on each side a pivot must be the extreme of
     pivot_width: int = 2
-    # completed bars before the start the current swing (the IC) is taken from
+    # completed bars before the start the current swing is taken from
     current_bars: int = 8
     # minimum bars between the previous and the current swing
     min_gap: int = 5
@@ -170,7 +169,7 @@ def detect_divergence(candles: List[Candle], start: datetime, type: str,
         """a strictly beyond b in the direction of the swing"""
         return a > b if side == "high" else a < b
 
-    # current swing: the IC, the extreme of the last 'current_bars' bars
+    # current swing: the extreme of the last 'current_bars' bars
     first_current = len(bars) - p.current_bars
     cur_i = first_current + swing_index(bars[first_current:], side)
     cur_rsi = _rsi_at(bars, cur_i, p.rsi_window, side)

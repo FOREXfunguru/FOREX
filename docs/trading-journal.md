@@ -106,36 +106,44 @@ Apart from the entry minute, times are candle open times, not the exact moment t
 
 ### Indecision candle (IC)
 
-The **indecision candle (IC)** is the candle where the move into a trade's level stalled before the trade: the highest high of the last 8 completed candles before `start` for a short, the lowest low for a long. Buyers and sellers fought over the level there, so it usually has long wicks and a small body, a doji or spinning top. The candle containing `start` hasn't closed yet, so it can't be the IC.
+The **indecision candle (IC)** is the candle where the move into a trade's level stalled before the trade: a doji or spinning top, with a small body and long wicks, at the trade's support/resistance level. `find_ic` looks at the last 8 completed candles before `start` and keeps those that:
+
+- **have a small body,** at most 35% of the candle's range;
+- **touch the HArea,** coming within 10 pips of the trade's S/R level (`sr`), if you give one.
+
+Of those, the IC is the one that reaches furthest towards the swing: the highest high for a short, the lowest low for a long. The candle containing `start` hasn't closed yet, so it can't be the IC. If no candle qualifies, there's no IC and `find_ic` returns `None`.
 
 ```python
 from datetime import datetime
 
 from forex.api.oanda.connect import Connect
 from forex.indecision import find_ic
-from forex.params import gparams
 
 clist = Connect(instrument="GBP_AUD", granularity="H12").query(
     "2018-09-20T21:00:00", "2018-10-11T21:00:00")
-ic = find_ic(clist.candles, datetime(2018, 10, 11, 21), "short", "H12")
-print(ic.time, ic.o, ic.h, ic.l, ic.c)
-print(ic.perc_body, ic.indecision_c(gparams.ic_perc))
+start = datetime(2018, 10, 11, 21)
+print(find_ic(clist.candles, start, "short", "H12", sr=1.87074, pair="GBP_AUD"))
+ic = find_ic(clist.candles, start, "short", "H12")
+print(ic.time, ic.h, ic.perc_body)
 ```
 ```
-2018-10-10 21:00:00 1.87155 1.87331 1.86007 1.86147
-76.13 False
+None
+2018-10-11 09:00:00 1.86524 28.06
 ```
 
-`find_ic` picks the IC by its position, not its shape, so it isn't always a doji. Here the highest candle has a long upper wick but a large bearish body, 76% of its range. `indecision_c` checks the shape: it's `True` when the body is at most `gparams.ic_perc` (20%) of the range. Pass `bars=` to look at more or fewer candles. Times are UTC, and `start` must be in UTC too.
+This short has no IC at its level, 1.87074: the candles that reached it had large bodies. Without a level, the IC is the highest small-bodied candle, 55 pips below it.
 
-The IC is also the current swing in the RSI divergence below.
+- **Times** are UTC, and `start` must be in UTC too.
+- **`pair`** is needed with `sr`, for the pip size.
+- **`ICParams`** changes the settings, e.g. `find_ic(..., params=ICParams(bars=5, max_body=25, sr_pips=15))`. The defaults pick ICs marked by hand on several H8 trades.
+- **`Candle.indecision_c`** is a different, stricter test of shape alone: a body of at most `gparams.ic_perc` (20%) of the range.
 
 ### RSI divergence
 
 `divergence_calc` and `divergence_D_calc` say whether there was a regular RSI divergence when the trade started: on the trade's own timeframe, and on the daily chart. The `_calc` suffix keeps them apart from divergence columns you fill in by hand. A cell is empty when OANDA has too few candles before `start` to tell.
 
 - **Bearish, for a short:** price makes a higher high while the RSI (14 periods, on closes) makes a lower high. **Bullish, for a long:** price makes a lower low while the RSI makes a higher low.
-- **The current swing** is the [indecision candle](#indecision-candle-ic): the highest high (short) or lowest low (long) of the last 8 completed candles before `start`. The candle containing `start` hasn't closed, so it isn't used: nothing from after the entry is.
+- **The current swing** is the highest high (short) or lowest low (long) of the last 8 completed candles before `start`. The candle containing `start` hasn't closed, so it isn't used: nothing from after the entry is.
 - **The previous swing** is a swing high (low) in the 150 candles before `start`, at least 5 candles before the current one, with the RSI overbought, 70 or more, for a short (oversold, 30 or less, for a long). A swing high is a candle higher than the 2 candles on each side. If several qualify, it's the one with the most extreme RSI.
 - **Near double tops and bottoms count:** the current swing may fall short of the previous one by up to 20 pips on H8 (and timeframes other than D) and 40 pips on D.
 - **A swing's RSI** is the most extreme within one candle either side, since the RSI can peak a candle before or after the price.

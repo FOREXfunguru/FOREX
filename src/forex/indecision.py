@@ -1,28 +1,44 @@
 """The indecision candle (IC) at a trade's start.
 
-The IC is the candle where the move into the trade's level stalled before
-the trade: the highest high (short) or lowest low (long) of the last few
-completed candles before the trade starts. Buyers and sellers fought over
-the level there, so it usually has long wicks and a small body, a doji or
-spinning top. Candle.indecision_c checks that shape.
+The IC is the candle where the move into a trade's level stalled before the
+trade: a candle with a small body and long wicks (a doji or spinning top),
+at the trade's support/resistance level (its HArea), at the swing. Of the
+last few completed candles before the start, it's the one that:
 
-Only completed candles count: the candle containing the start hasn't closed
-when the trade is entered.
+- has a body of at most 'max_body' % of its range;
+- touches the HArea: comes within 'sr_pips' pips of the trade's S/R level,
+  if one is given;
+- of those, reaches furthest towards the swing: the highest high for a
+  short, the lowest low for a long (the latest, if several are equal).
+
+The candle containing the start hasn't closed when the trade is entered, so
+it's never the IC.
 
 Example:
-    clist = Connect(instrument="GBP_AUD", granularity="H12").query(
-        "2018-09-20T21:00:00", "2018-10-11T21:00:00")
-    ic = find_ic(clist.candles, datetime(2018, 10, 11, 21), "short", "H12")
-    ic.time, ic.indecision_c(gparams.ic_perc)
+    clist = Connect(instrument="AUD_USD", granularity="H8").query(
+        "2025-04-10T21:00:00", "2025-04-15T21:00:00")
+    ic = find_ic(clist.candles, datetime(2025, 4, 15, 18, 11), "short", "H8",
+                 sr=0.63755, pair="AUD_USD")
 """
+from dataclasses import dataclass
 from datetime import datetime
 from typing import List, Optional
 
 from forex.candle import Candle
-from forex.utils import periodToDelta
+from forex.utils import periodToDelta, pip_size
 
-# completed candles before the start in which the IC is looked for
-IC_BARS = 8
+
+@dataclass
+class ICParams:
+    """Settings for find_ic. The defaults pick the ICs marked by hand on
+    several H8 trades."""
+    # completed candles before the start in which the IC is looked for
+    bars: int = 8
+    # the IC's body is at most this % of its range
+    max_body: float = 35.0
+    # half-width of the HArea, in pips: the IC comes within this many pips
+    # of the trade's S/R level
+    sr_pips: float = 10.0
 
 
 def completed_candles(candles: List[Candle], start: datetime, timeframe: str,
@@ -49,24 +65,43 @@ def swing_index(candles: List[Candle], side: str) -> int:
     return best
 
 
+def _body_perc(c: Candle) -> float:
+    rng = c.h - c.l
+    return 0.0 if rng == 0 else 100 * abs(c.c - c.o) / rng
+
+
 def find_ic(candles: List[Candle], start: datetime, type: str, timeframe: str,
-            bars: int = IC_BARS) -> Optional[Candle]:
+            sr: Optional[float] = None, pair: Optional[str] = None,
+            params: Optional[ICParams] = None) -> Optional[Candle]:
     """The indecision candle of a trade starting at 'start'.
 
     Arguments:
         candles: candles of 'timeframe', in time order, covering at least
-                 'bars' candles before 'start'
+                 'params.bars' candles before 'start'
         start: when the trade starts, in UTC like the candles
-        type: "short" (the IC is the highest high) or "long" (lowest low)
+        type: "short" or "long"
         timeframe: the candles' timeframe, e.g. "H8" or "D"
-        bars: how many completed candles before 'start' to look in
+        sr: the trade's support/resistance level. If given, the IC must
+            touch its HArea.
+        pair: the instrument, for the pip size; needed with 'sr'
+        params: ICParams; defaults if not given
 
     Returns:
-        The IC, or None if no candle closed before 'start'
+        The IC, or None if none of the candles qualifies
     """
+    p = params or ICParams()
     if type not in ("short", "long"):
         raise ValueError(f"type must be 'short' or 'long', got {type!r}")
-    recent = completed_candles(candles, start, timeframe)[-bars:]
-    if not recent:
+    if sr is not None and pair is None:
+        raise ValueError("pair is needed with sr, for the pip size")
+    recent = completed_candles(candles, start, timeframe)[-p.bars:]
+    found = [c for c in recent if _body_perc(c) <= p.max_body]
+    if sr is not None:
+        width = p.sr_pips * pip_size(pair)
+        found = [c for c in found if c.l - width <= sr <= c.h + width]
+    if not found:
         return None
-    return recent[swing_index(recent, "high" if type == "short" else "low")]
+    # the furthest towards the swing; the latest of equals
+    if type == "short":
+        return max(reversed(found), key=lambda c: c.h)
+    return min(reversed(found), key=lambda c: c.l)
