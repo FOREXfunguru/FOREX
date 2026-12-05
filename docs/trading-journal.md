@@ -101,8 +101,46 @@ The results file is your journal, with `id` and `pair` as its first two columns,
 | `both_hit` | whether one candle touched both the SL and the TP |
 | `divergence_calc` | `Y` or `N`: whether there was an RSI divergence at `start` on the trade's timeframe (see [RSI divergence](#rsi-divergence)) |
 | `divergence_D_calc` | the same on the daily chart |
+| `ic_calc` | open time of the trade's [indecision candle](#indecision-candle-ic), in the journal's time zone; empty when no candle qualifies |
 
 Apart from the entry minute, times are candle open times, not the exact moment the price crossed.
+
+### Indecision candle (IC)
+
+The **indecision candle (IC)** is the candle where the move into a trade's level stalled or turned before the trade, at the trade's support/resistance level. `find_ic` looks at the last 8 completed candles before `start`. The candidates are those that touch the HArea, the area 15 pips either side of the trade's S/R level (`sr`), if you give one. Touching the area is enough: a candle needn't reach the S/R price itself. They must also be either:
+
+- **a doji:** a body of at most 25% of the candle's range, with long wicks; or
+- **a reversal candle:** one that turns in the trade's direction, red after a green candle for a short, green after a red one for a long.
+
+Of the candidates, the IC is the one reaching furthest towards the swing: the highest high for a short, the lowest low for a long. The candle containing `start` hasn't closed yet, so it can't be the IC. If no candle qualifies, there's no IC and `find_ic` returns `None`.
+
+```python
+from datetime import datetime
+
+from forex.api.oanda.connect import Connect
+from forex.indecision import ICParams, find_ic
+
+clist = Connect(instrument="GBP_AUD", granularity="H12").query(
+    "2018-09-20T21:00:00", "2018-10-11T21:00:00")
+start = datetime(2018, 10, 11, 21)
+ic = find_ic(clist.candles, start, "short", "H12", sr=1.87074, pair="GBP_AUD")
+print(ic.time, ic.h, ic.colour, ic.perc_body)
+print(find_ic(clist.candles, start, "short", "H12", sr=1.87074, pair="GBP_AUD",
+              params=ICParams(reversals=False)))
+```
+```
+2018-10-10 21:00:00 1.87331 red 76.13
+None
+```
+
+The IC of this short is a reversal candle: a red candle reaching above the level, 1.87074, after a green one. Counting dojis only, the short has no IC: none of its candles at the level has a small body.
+
+- **Times** are UTC, and `start` must be in UTC too.
+- **`pair`** is needed with `sr`, for the pip size.
+- **`ICParams`** changes the settings: `bars` (8), `max_body` (25), `sr_pips` (15) and `reversals` (`True`). The defaults pick the ICs marked by hand on eight H8 trades.
+- **`Candle.indecision_c`** is a different, stricter test of shape alone: a body of at most `gparams.ic_perc` (20%) of the range.
+
+`forex-journal` adds the IC to the results as `ic_calc`: its open time, in the journal's time zone. Your `SR` column, if the journal has one, sets the HArea; without it, only the doji and reversal checks apply. It needs no extra downloads when divergence is on. `--no-ic` (`ic=False` in Python) leaves the column out, and `run_journal(..., ic=ICParams(...))` uses other settings.
 
 ### RSI divergence
 

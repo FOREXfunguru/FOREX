@@ -355,13 +355,17 @@ def test_results_written(sample_csv, tmp_path, suffix):
     run_journal(sample_csv, output=output, fetcher=CandleFetcher())
     read = pd.read_csv if suffix == ".csv" else pd.read_excel
     written = read(output)
-    assert list(written.columns[-9:]) == (runner.RESULT_COLUMNS
-                                          + runner.DIVERGENCE_COLUMNS)
+    assert list(written.columns[-10:]) == (runner.RESULT_COLUMNS
+                                           + runner.DIVERGENCE_COLUMNS
+                                           + [runner.IC_COLUMN])
     assert written["exit_reason"].tolist() == ["TP", "TP", "TP", "SL"]
     # on the trade's timeframe (H12 for the first trade, D for the others)
     # and on the daily chart
     assert written[runner.DIVERGENCE_COLUMNS].values.tolist() == [
         ["Y", "Y"], ["Y", "Y"], ["N", "N"], ["N", "N"]]
+    assert pd.to_datetime(written[runner.IC_COLUMN]).dt.strftime(
+        "%Y-%m-%d %H:%M").tolist() == ["2018-10-10 21:00", "2018-12-02 22:00",
+                                       "2008-11-04 22:00", "2007-04-22 21:00"]
 
 
 def test_unknown_strategy(sample_csv):
@@ -1076,9 +1080,9 @@ def test_prices_validation(tmp_path):
 
 def test_sample_journal_bidask(sample_csv, tmp_path, capsys):
     output = tmp_path / "out.csv"
-    # without divergence, which uses mid prices only
+    # without divergence and the IC, which use mid prices only
     assert main([str(sample_csv), "-o", str(output), "--prices", "bidask",
-                 "--no-divergence"]) == 0
+                 "--no-divergence", "--no-ic"]) == 0
     assert "prices are bid/ask" in capsys.readouterr().out
     results = pd.read_csv(output)
     assert results["exit_reason"].tolist() == ["TP", "TP", "TP", "SL"]
@@ -1130,7 +1134,7 @@ def divergence_fetcher():
 def test_divergence_columns(tmp_path):
     fetcher = divergence_fetcher()
     results = divergence_journal(tmp_path, fetcher).set_index("id")
-    assert list(results.columns[-2:]) == runner.DIVERGENCE_COLUMNS
+    assert list(results.columns[-3:-1]) == runner.DIVERGENCE_COLUMNS
     got = {i: tuple(None if pd.isna(v) else v for v in row)
            for i, row in results[runner.DIVERGENCE_COLUMNS].iterrows()}
     assert got == {"short": ("Y", "N"),     # bearish divergence on H8 only
@@ -1164,7 +1168,7 @@ def test_no_divergence(tmp_path, monkeypatch):
     monkeypatch.setattr(runner.Connect, "query", fail)
     results = divergence_journal(tmp_path, fetcher, divergence=False)
     assert not set(runner.DIVERGENCE_COLUMNS) & set(results.columns)
-    assert list(results.columns[-7:]) == runner.RESULT_COLUMNS
+    assert list(results.columns[-8:]) == runner.RESULT_COLUMNS + [runner.IC_COLUMN]
 
 
 def test_cli_no_divergence(sample_csv, tmp_path):
@@ -1172,3 +1176,55 @@ def test_cli_no_divergence(sample_csv, tmp_path):
     assert main([str(sample_csv), "-o", str(output), "--no-divergence"]) == 0
     written = pd.read_csv(output)
     assert not set(runner.DIVERGENCE_COLUMNS) & set(written.columns)
+
+
+# The indecision candle at the start
+
+# H8 AUD_USD candles: a big green candle makes the highest high (candle 4),
+# and the doji after it (candle 5) stalls just below it, at the resistance
+# candle 6 opens at 13:00 UTC on 15/04
+IC_FROM = dt.datetime(2025, 4, 13, 13)
+IC_ROWS = [(0.62604, 0.63009, 0.62227, 0.62902),
+           (0.63017, 0.63144, 0.62783, 0.62967),
+           (0.62966, 0.63428, 0.62948, 0.62960),   # 2: doji, far below
+           (0.62963, 0.63412, 0.62752, 0.63264),
+           (0.63224, 0.63777, 0.63161, 0.63696),   # 4: swing high, big body
+           (0.63694, 0.63750, 0.63443, 0.63714),   # 5: doji at the level
+           (0.63716, 0.63832, 0.63412, 0.63447)]   # 6: the start's
+IC_HEADER = "id,pair,timeframe,start,type,entry,SL,TP,SR\n"
+
+
+def ic_fetcher():
+    # quiet candles after the start, for the trade's replay
+    after = [(0.6345, 0.6350, 0.6340, 0.6345)] * 5
+    return offline_fetcher(candles(IC_ROWS + after, start=IC_FROM,
+                                   step=dt.timedelta(hours=8), granularity="H8"))
+
+
+def test_ic_column(tmp_path):
+    # 18:11 UK time (BST) on 15/04 is 17:11 UTC, inside candle 6
+    body = ("at level,AUD_USD,H8,15/04/2025 18:11,short,0.6500,0.6550,0.6300,0.63755\n"
+            "no level,AUD_USD,H8,15/04/2025 18:11,short,0.6500,0.6550,0.6300,\n"
+            "far level,AUD_USD,H8,15/04/2025 18:11,short,0.6500,0.6550,0.6300,0.6450\n")
+    path = write_csv(tmp_path, body, header=IC_HEADER)
+    results = run_journal(path, fetcher=ic_fetcher(), divergence=False,
+                          timezone="Europe/London").set_index("id")
+    ics = results[runner.IC_COLUMN]
+    # candle 5 opened at 05:00 UTC, 06:00 in UK time like the journal
+    assert ics["at level"] == dt.datetime(2025, 4, 15, 6)
+    # without an SR the doji is still the IC; no candle reaches a level
+    # 70 pips above
+    assert ics["no level"] == dt.datetime(2025, 4, 15, 6)
+    assert pd.isna(ics["far level"])
+
+
+def test_no_ic(tmp_path):
+    body = "t,AUD_USD,H8,15/04/2025 18:11,short,0.6500,0.6550,0.6300,0.63755\n"
+    path = write_csv(tmp_path, body, header=IC_HEADER)
+    results = run_journal(path, fetcher=ic_fetcher(), divergence=False, ic=False)
+    assert runner.IC_COLUMN not in results.columns
+    from forex.indecision import ICParams
+    # other settings: with 1 candle looked at, the forming one's neighbour
+    results = run_journal(path, fetcher=ic_fetcher(), divergence=False,
+                          ic=ICParams(bars=1), timezone="UTC")
+    assert results[runner.IC_COLUMN].tolist() == [dt.datetime(2025, 4, 15, 5)]

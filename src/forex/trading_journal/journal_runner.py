@@ -35,6 +35,7 @@ import requests
 from forex.api.oanda.connect import Connect, OandaAPIError, OandaAuthError
 from forex.candle import Candle, CandleList
 from forex.divergence import RSI_WARMUP, DivergenceParams, detect_divergence
+from forex.indecision import ICParams, find_ic
 from forex.params import clist_params, tjournal_params, trade_management_params
 from forex.trading_journal.open_trade import (AwareTrade, BreakEvenTrade,
                                               FixedTrade, TrackingAwareTrade,
@@ -84,6 +85,10 @@ RESULT_COLUMNS = ["entered", "entry_time", "exit_reason", "exit_price",
 DIVERGENCE_SUFFIX = "_calc"
 DIVERGENCE_COLUMNS = [f"divergence{DIVERGENCE_SUFFIX}",
                       f"divergence_D{DIVERGENCE_SUFFIX}"]
+
+# Column added by run_journal with ic=True: the open time of the trade's
+# indecision candle (see forex.indecision), in the journal's time zone
+IC_COLUMN = f"ic{DIVERGENCE_SUFFIX}"
 
 # Smaller candles used to decide whether the SL or the TP came first when a
 # candle touches both
@@ -652,11 +657,12 @@ def _merge(windows: List[Tuple[datetime, datetime]],
 
 def _prefetch(df: pd.DataFrame, fetcher: CandleFetcher, strategy: str,
               expires: int, max_candles: int,
-              divergence: Optional[DivergenceParams] = None) -> None:
+              divergence: Optional[DivergenceParams] = None,
+              ic: Optional[ICParams] = None) -> None:
     """Download every pair and timeframe the journal needs, merging the
     ranges of trades that are close in time into one download. With
-    'divergence', also the candles before each start that detecting it
-    needs."""
+    'divergence' or 'ic', also the candles before each start that detecting
+    them needs."""
     needed: Dict[Tuple[str, str], List[Tuple[datetime, datetime]]] = {}
     for _, row in df.iterrows():
         window = _window(_utc_start(row), row["timeframe"], expires, max_candles)
@@ -669,6 +675,9 @@ def _prefetch(df: pd.DataFrame, fetcher: CandleFetcher, strategy: str,
             for tf in _divergence_timeframes(row["timeframe"]):
                 needed.setdefault((row["pair"], tf), []).append(
                     _divergence_window(_utc_start(row), tf, divergence))
+        if ic is not None:
+            needed.setdefault((row["pair"], row["timeframe"]), []).append(
+                _ic_window(_utc_start(row), row["timeframe"], ic))
     for (pair, tf), windows in needed.items():
         gap = candle_period(tf) * 1000
         for s, e in _merge(windows, gap):
@@ -759,6 +768,33 @@ def divergence_at(row, fetcher: CandleFetcher, timeframe: str,
     return "Y" if result.divergence else "N"
 
 
+# The indecision candle at the start
+
+def _ic_window(start: datetime, timeframe: str,
+               params: ICParams) -> Tuple[datetime, datetime]:
+    """Time range of candles needed to find the IC at 'start': the candles
+    it's looked for in, and the one before them for reversals, doubled to
+    allow for weekends and holidays."""
+    period = candle_period(timeframe)
+    return start - period * (params.bars + 2) * 2, start
+
+
+def ic_at(row, fetcher: CandleFetcher, params: Optional[ICParams] = None,
+          zone: ZoneInfo = ZoneInfo("UTC")) -> Optional[datetime]:
+    """The open time, in 'zone', of the indecision candle of a loaded
+    journal row (see forex.indecision), on the trade's timeframe. The row's
+    SR, if it has one, sets the HArea. None if there's no IC."""
+    params = params or ICParams()
+    pair, start, timeframe = row["pair"], _utc_start(row), row["timeframe"]
+    w_start, w_end = _ic_window(start, timeframe, params)
+    sr = pd.to_numeric(row.get("SR"), errors="coerce")
+    candle = find_ic(fetcher.candles(pair, timeframe, w_start, w_end).candles,
+                     start, row["type"], timeframe,
+                     sr=None if pd.isna(sr) else float(sr), pair=pair,
+                     params=params)
+    return None if candle is None else from_utc(candle.time, zone)
+
+
 def run_trade(row, fetcher: CandleFetcher, strategy: str = "fixed",
               expires: int = 4,
               max_candles: Optional[int] = None,
@@ -835,7 +871,8 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                 strategy_column: Optional[str] = None,
                 timezone: Optional[str] = None,
                 prices: str = "mid",
-                divergence: Union[bool, DivergenceParams] = True) -> pd.DataFrame:
+                divergence: Union[bool, DivergenceParams] = True,
+                ic: Union[bool, ICParams] = True) -> pd.DataFrame:
     """Replay every trade in a journal against OANDA prices.
 
     Arguments:
@@ -868,6 +905,10 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                     with the default settings, or with those of a
                     DivergenceParams given here. False skips them and the
                     downloads they need.
+        ic: add IC_COLUMN, the trade's indecision candle (see
+            forex.indecision), with the default settings or those of an
+            ICParams given here. The journal's SR column, if it has one,
+            sets the HArea. False leaves it out.
 
     Returns:
         The journal, starting with its id and pair columns (a trade without
@@ -886,6 +927,9 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
             divergence_calc    "Y" or "N": divergence on the trade's timeframe
             divergence_D_calc  "Y" or "N": divergence on the daily chart
         Each is empty when there aren't enough candles before the start.
+        and, with 'ic', IC_COLUMN:
+            ic_calc            open time of the trade's indecision candle;
+                               empty when no candle qualifies
     """
     if strategy not in STRATEGIES:
         raise ValueError(f"Unknown strategy {strategy!r}: use one of "
@@ -909,8 +953,13 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
         div_params = divergence
     else:
         div_params = DivergenceParams() if divergence else None
+    if isinstance(ic, ICParams):
+        ic_params = ic
+    else:
+        ic_params = ICParams() if ic else None
     try:
-        _prefetch(df, fetcher, strategy, expires, max_candles, div_params)
+        _prefetch(df, fetcher, strategy, expires, max_candles, div_params,
+                  ic_params)
         rows = [run_trade(row, fetcher, strategy, expires, max_candles, zone,
                           prices)
                 for _, row in df.iterrows()]
@@ -920,6 +969,9 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                           for tf in _divergence_timeframes(journal_row["timeframe"])}
                 row[DIVERGENCE_COLUMNS[0]] = values[journal_row["timeframe"]]
                 row[DIVERGENCE_COLUMNS[1]] = values["D"]
+        if ic_params is not None:
+            for row, (_, journal_row) in zip(rows, df.iterrows()):
+                row[IC_COLUMN] = ic_at(journal_row, fetcher, ic_params, zone)
     finally:
         trade_management_params.numperiods = saved
 
@@ -935,7 +987,9 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
     # id and pair first, then the journal's other columns as they were
     results = results[["id", "pair"] + [c for c in results.columns
                                         if c not in ("id", "pair")]]
-    added = RESULT_COLUMNS + (DIVERGENCE_COLUMNS if div_params is not None else [])
+    added = (RESULT_COLUMNS
+             + (DIVERGENCE_COLUMNS if div_params is not None else [])
+             + ([IC_COLUMN] if ic_params is not None else []))
     computed = pd.DataFrame(rows, index=df.index, columns=added)
     for col in added:
         results[col] = computed[col]
@@ -1055,6 +1109,9 @@ def main(argv=None) -> int:
                              "divergence_D_calc columns (RSI divergence at "
                              "each trade's start), saving the downloads they "
                              "need")
+    parser.add_argument("--no-ic", action="store_true",
+                        help="don't add the ic_calc column (the open time of "
+                             "each trade's indecision candle)")
     parser.add_argument("--timezone", default=tjournal_params.timezone,
                         metavar="ZONE",
                         help="time zone of the journal's times, e.g. "
@@ -1116,7 +1173,8 @@ def _main(args) -> int:
                               sheet_name=args.sheet, only=args.only,
                               strategy_column=args.strategy_column,
                               timezone=args.timezone, prices=args.prices,
-                              divergence=not args.no_divergence)
+                              divergence=not args.no_divergence,
+                              ic=not args.no_ic)
     except (JournalError, OandaAuthError, OandaAPIError, FileNotFoundError,
             requests.exceptions.ConnectionError) as err:
         print(f"error: {err}", file=sys.stderr)

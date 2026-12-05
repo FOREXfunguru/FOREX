@@ -19,6 +19,7 @@ A Python library for working with forex price data from the OANDA v3 REST API. I
 | `src/forex/api/params.py` | API settings (base URL, alignment timezone, and similar) |
 | `src/forex/candle.py` | `Candle` and `CandleList` (RSI, plotting, pickling) |
 | `src/forex/candlelist_utils.py` | `calc_SR`, `calc_atr`, `calc_diff` |
+| `src/forex/indecision.py` | `find_ic`, `ICParams`: the indecision candle (IC) at a trade's start, a doji or reversal candle at its S/R level |
 | `src/forex/divergence.py` | `detect_divergence`, `DivergenceParams`: regular RSI divergence at a trade's start, used by `journal_runner` |
 | `src/forex/pivot.py` | `Pivot`, `PivotList` (pivot detection, merging) |
 | `src/forex/zigzag.py` | `peak_valley_pivots`, `pivots_to_modes`: plain-Python replacement for the ZigZag package, used by `pivot.py` |
