@@ -102,6 +102,7 @@ The results file is your journal, with `id` and `pair` as its first two columns,
 | `divergence_calc` | `Y` or `N`: whether there was an RSI divergence at `start` on the trade's timeframe (see [RSI divergence](#rsi-divergence)) |
 | `divergence_D_calc` | the same on the daily chart |
 | `ic_calc` | open time of the trade's [indecision candle](#indecision-candle-ic), in the journal's time zone; empty when no candle qualifies |
+| `cong_start_calc` | number of candles in the [congestion window](#congestion-after-the-ic) right after the IC, where the trade's side isn't in control; 0 if fewer than 3 |
 
 Apart from the entry minute, times are candle open times, not the exact moment the price crossed.
 
@@ -141,6 +142,38 @@ The IC of this short is a reversal candle: a red candle reaching above the level
 - **`Candle.indecision_c`** is a different, stricter test of shape alone: a body of at most `gparams.ic_perc` (20%) of the range.
 
 `forex-journal` adds the IC to the results as `ic_calc`: its open time, in the journal's time zone. Your `SR` column, if the journal has one, sets the HArea; without it, only the doji and reversal checks apply. It needs no extra downloads when divergence is on. `--no-ic` (`ic=False` in Python) leaves the column out, and `run_journal(..., ic=ICParams(...))` uses other settings.
+
+### Congestion after the IC
+
+A **congestion window** is a stretch of candles where the trade's side isn't in control. Each candle is compared with the one before it:
+
+- **buyers are in control** when it makes a higher high, by more than 3 pips, without a lower low, and closes up (a green candle);
+- **sellers are in control** when it makes a lower low, by more than 3 pips, without a higher high, and closes down (a red candle);
+- **otherwise neither is:** the candle is inside or outside the one before, only a few pips past it, or it closes against its step, like a green candle with a lower low.
+
+`cong_start_calc` counts the candles that move sideways or against the trade, starting with the candle right after the trade's [IC](#indecision-candle-ic). The window ends when the trade's side **breaks out**: a candle where sellers (for a short) or buyers (for a long) are in control, and that closes more than 5 pips outside the range of the **bodies** of the IC and the window so far: below their lowest open or close for a short, above their highest for a long. Wicks don't count, so the range doesn't creep up (or down) along with a slow trend. A candle of the trade's side that closes inside the range, or less than 5 pips outside it, is a dip within the congestion, and counts as part of it. If the trade hits its SL or TP first, the window stops with the candle where it did: the trade is over. Windows of fewer than 3 candles don't count, and give 0. The cell is empty when the trade has no IC, or when the window is still running at the latest candle. It needs no extra downloads: the candles after the IC are those the trade is replayed on.
+
+In Python, `in_control` and `congestion_after` in `forex.congestion` do the same on any candles:
+
+```python
+from forex.api.oanda.connect import Connect
+from forex.congestion import congestion_after, in_control
+
+clist = Connect(instrument="EUR_GBP", granularity="H8").query(
+    "2026-11-11T14:00:00", "2026-11-13T14:00:00")
+candles = clist.candles
+print([in_control(c, p, "EUR_GBP") for p, c in zip(candles, candles[1:])])
+print(congestion_after(candles, candles[0], "EUR_GBP", "short"))
+```
+```
+[None, 'buyers', None, None, None, 'sellers']
+5
+```
+
+For a short, counting from the candle of 11 November 2026 at 14:00 UTC, the next 5 candles stay within 15 pips of each other without sellers in control (in the 2nd, buyers are, against the short), until sellers break out on the 13th at 14:00.
+
+- **The step and the breakout** are in pips, so they mean more on a quiet pair than on a volatile one: 3 pips is a quarter of an average H8 candle on EUR/GBP, but a small fraction of one on GBP/JPY.
+- **`--no-cong`** (`cong=False` in Python) leaves the column out, and `run_journal(..., cong=CongestionParams(...))` uses other settings. The IC is found with the same settings as `ic_calc`.
 
 ### RSI divergence
 

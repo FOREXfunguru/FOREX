@@ -355,9 +355,10 @@ def test_results_written(sample_csv, tmp_path, suffix):
     run_journal(sample_csv, output=output, fetcher=CandleFetcher())
     read = pd.read_csv if suffix == ".csv" else pd.read_excel
     written = read(output)
-    assert list(written.columns[-10:]) == (runner.RESULT_COLUMNS
+    assert list(written.columns[-11:]) == (runner.RESULT_COLUMNS
                                            + runner.DIVERGENCE_COLUMNS
-                                           + [runner.IC_COLUMN])
+                                           + [runner.IC_COLUMN,
+                                              runner.CONG_COLUMN])
     assert written["exit_reason"].tolist() == ["TP", "TP", "TP", "SL"]
     # on the trade's timeframe (H12 for the first trade, D for the others)
     # and on the daily chart
@@ -366,6 +367,10 @@ def test_results_written(sample_csv, tmp_path, suffix):
     assert pd.to_datetime(written[runner.IC_COLUMN]).dt.strftime(
         "%Y-%m-%d %H:%M").tolist() == ["2018-10-10 21:00", "2018-12-02 22:00",
                                        "2008-11-04 22:00", "2007-04-22 21:00"]
+    # the trade's side takes control within 4 candles of the first three
+    # ICs; the CAD_JPY short goes sideways or up for 13 candles, but hits its
+    # SL in the 2nd, which ends the window
+    assert written[runner.CONG_COLUMN].tolist() == [0, 0, 0, 0]
 
 
 def test_unknown_strategy(sample_csv):
@@ -1080,9 +1085,9 @@ def test_prices_validation(tmp_path):
 
 def test_sample_journal_bidask(sample_csv, tmp_path, capsys):
     output = tmp_path / "out.csv"
-    # without divergence and the IC, which use mid prices only
+    # without divergence, the IC and congestion, which use mid prices only
     assert main([str(sample_csv), "-o", str(output), "--prices", "bidask",
-                 "--no-divergence", "--no-ic"]) == 0
+                 "--no-divergence", "--no-ic", "--no-cong"]) == 0
     assert "prices are bid/ask" in capsys.readouterr().out
     results = pd.read_csv(output)
     assert results["exit_reason"].tolist() == ["TP", "TP", "TP", "SL"]
@@ -1134,7 +1139,7 @@ def divergence_fetcher():
 def test_divergence_columns(tmp_path):
     fetcher = divergence_fetcher()
     results = divergence_journal(tmp_path, fetcher).set_index("id")
-    assert list(results.columns[-3:-1]) == runner.DIVERGENCE_COLUMNS
+    assert list(results.columns[-4:-2]) == runner.DIVERGENCE_COLUMNS
     got = {i: tuple(None if pd.isna(v) else v for v in row)
            for i, row in results[runner.DIVERGENCE_COLUMNS].iterrows()}
     assert got == {"short": ("Y", "N"),     # bearish divergence on H8 only
@@ -1168,7 +1173,8 @@ def test_no_divergence(tmp_path, monkeypatch):
     monkeypatch.setattr(runner.Connect, "query", fail)
     results = divergence_journal(tmp_path, fetcher, divergence=False)
     assert not set(runner.DIVERGENCE_COLUMNS) & set(results.columns)
-    assert list(results.columns[-8:]) == runner.RESULT_COLUMNS + [runner.IC_COLUMN]
+    assert list(results.columns[-9:]) == (runner.RESULT_COLUMNS
+                                          + [runner.IC_COLUMN, runner.CONG_COLUMN])
 
 
 def test_cli_no_divergence(sample_csv, tmp_path):
@@ -1228,3 +1234,82 @@ def test_no_ic(tmp_path):
     results = run_journal(path, fetcher=ic_fetcher(), divergence=False,
                           ic=ICParams(bars=1), timezone="UTC")
     assert results[runner.IC_COLUMN].tolist() == [dt.datetime(2025, 4, 15, 5)]
+
+
+# Congestion after the IC
+
+# after the IC (candle 5), candle 6 is an outside candle: neither side is
+# in control. INSIDE candles stay inside it; SELLERS makes a lower high and
+# a lower low than INSIDE.
+INSIDE = (0.6360, 0.6380, 0.6345, 0.6360)
+SELLERS = (0.6350, 0.6370, 0.6330, 0.6335)
+
+
+def cong_results(tmp_path, after, **kwargs):
+    fetcher = offline_fetcher(candles(IC_ROWS + after, start=IC_FROM,
+                                      step=dt.timedelta(hours=8), granularity="H8"))
+    body = "t,AUD_USD,H8,15/04/2025 18:11,short,0.6500,0.6550,0.6300,0.63755\n"
+    path = write_csv(tmp_path, body, header=IC_HEADER)
+    return run_journal(path, fetcher=fetcher, divergence=False,
+                       timezone="Europe/London", **kwargs)
+
+
+@pytest.mark.parametrize("after,expected", [
+    # candle 6 and 3 INSIDE candles: a window of 4
+    ([INSIDE] * 3 + [SELLERS] + [INSIDE] * 2, 4),
+    # a window of 3 counts too
+    ([INSIDE] * 2 + [SELLERS] + [INSIDE] * 3, 3),
+    # a window of 2 is too short
+    ([INSIDE] + [SELLERS] + [INSIDE] * 4, 0),
+    # still running at the last candle
+    ([INSIDE] * 6, None),
+])
+def test_cong_column(tmp_path, after, expected):
+    got = cong_results(tmp_path, after)[runner.CONG_COLUMN].iloc[0]
+    assert (None if pd.isna(got) else got) == expected
+
+
+# a short entered in candle 6 at 0.6370, with its SL at 0.6390. SL_HIT goes
+# up through it (buyers in control: against the trade, so congestion);
+# SL_INSIDE candles stay inside SL_HIT.
+SL_HIT = (0.6370, 0.6395, 0.6355, 0.6390)
+SL_INSIDE = (0.6385, 0.6393, 0.6380, 0.6385)
+
+
+def test_cong_window_stops_when_the_trade_ends(tmp_path):
+    fetcher = offline_fetcher(candles(IC_ROWS + [INSIDE] * 3 + [SL_HIT] + [SL_INSIDE] * 4,
+                                      start=IC_FROM, step=dt.timedelta(hours=8),
+                                      granularity="H8"))
+    body = "t,AUD_USD,H8,15/04/2025 18:11,short,0.6370,0.6390,0.6200,0.63755\n"
+    path = write_csv(tmp_path, body, header=IC_HEADER)
+    r = run_journal(path, fetcher=fetcher, divergence=False,
+                    timezone="Europe/London").iloc[0]
+    assert r["exit_reason"] == "SL"
+    # candle 6, 3 INSIDE and SL_HIT: the trade ended in the 5th candle, so
+    # the window stops there instead of running on with SL_INSIDE
+    assert r[runner.CONG_COLUMN] == 5
+
+
+def test_cong_settings_and_no_cong(tmp_path):
+    from forex.congestion import CongestionParams
+
+    after = [INSIDE] * 2 + [SELLERS] + [INSIDE] * 3
+    # a window of 3 is too short if 4 are needed
+    results = cong_results(tmp_path, after, cong=CongestionParams(min_candles=4))
+    assert results[runner.CONG_COLUMN].tolist() == [0]
+    # the IC column can be left out, and congestion still counted from it
+    results = cong_results(tmp_path, after, ic=False)
+    assert runner.IC_COLUMN not in results.columns
+    assert results[runner.CONG_COLUMN].tolist() == [3]
+    assert runner.CONG_COLUMN not in cong_results(tmp_path, after, cong=False).columns
+
+
+def test_no_ic_no_cong(tmp_path):
+    fetcher = offline_fetcher(candles(IC_ROWS + [INSIDE] * 6, start=IC_FROM,
+                                      step=dt.timedelta(hours=8), granularity="H8"))
+    # no candle reaches a level 70 pips above
+    body = "t,AUD_USD,H8,15/04/2025 18:11,short,0.6500,0.6550,0.6300,0.6450\n"
+    path = write_csv(tmp_path, body, header=IC_HEADER)
+    results = run_journal(path, fetcher=fetcher, divergence=False)
+    assert pd.isna(results[runner.IC_COLUMN].iloc[0])
+    assert pd.isna(results[runner.CONG_COLUMN].iloc[0])
