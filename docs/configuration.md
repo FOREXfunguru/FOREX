@@ -107,6 +107,16 @@ results = run_journal("trades.csv", divergence=DivergenceParams(lookback=200))
 
 The overbought and oversold levels, 70 and 30, are fixed: `OVERBOUGHT` and `OVERSOLD` in the same module.
 
+## `CongestionParams`: congestion after the IC
+
+The settings of `congestion_after` (see [Congestion after the IC](trading-journal.md#congestion-after-the-ic)), in `forex/congestion.py`. Like `DivergenceParams`, you pass an instance: `run_journal("trades.csv", cong=CongestionParams(step_pips=5))`.
+
+| Name | Default | Used for |
+|---|---|---|
+| `step_pips` | `3` | for buyers (sellers) to be in control, a candle's high (low) must be more than this many pips past the previous candle's |
+| `min_candles` | `3` | shorter congestion windows give 0 |
+| `breakout_pips` | `5` | the trade's side breaks out of the congestion when a candle it controls closes more than this many pips past the range of the bodies (opens and closes) so far; a smaller move is a dip within it |
+
 ## API settings
 
 `forex/api/params.py` defines the OANDA API settings, read the same way as above:

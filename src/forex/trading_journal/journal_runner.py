@@ -34,6 +34,7 @@ import requests
 
 from forex.api.oanda.connect import Connect, OandaAPIError, OandaAuthError
 from forex.candle import Candle, CandleList
+from forex.congestion import CongestionParams, congestion_after
 from forex.divergence import RSI_WARMUP, DivergenceParams, detect_divergence
 from forex.indecision import ICParams, find_ic
 from forex.params import clist_params, tjournal_params, trade_management_params
@@ -89,6 +90,11 @@ DIVERGENCE_COLUMNS = [f"divergence{DIVERGENCE_SUFFIX}",
 # Column added by run_journal with ic=True: the open time of the trade's
 # indecision candle (see forex.indecision), in the journal's time zone
 IC_COLUMN = f"ic{DIVERGENCE_SUFFIX}"
+
+# Column added by run_journal with cong=True: the number of candles in the
+# congestion window right after the IC, where the trade's side isn't in
+# control (see forex.congestion)
+CONG_COLUMN = f"cong_start{DIVERGENCE_SUFFIX}"
 
 # Smaller candles used to decide whether the SL or the TP came first when a
 # candle touches both
@@ -779,20 +785,46 @@ def _ic_window(start: datetime, timeframe: str,
     return start - period * (params.bars + 2) * 2, start
 
 
+def _row_ic(row, fetcher: CandleFetcher,
+            params: Optional[ICParams] = None) -> Optional[Candle]:
+    """The indecision candle of a loaded journal row, on the trade's
+    timeframe. The row's SR, if it has one, sets the HArea."""
+    params = params or ICParams()
+    pair, start, timeframe = row["pair"], _utc_start(row), row["timeframe"]
+    w_start, w_end = _ic_window(start, timeframe, params)
+    sr = pd.to_numeric(row.get("SR"), errors="coerce")
+    return find_ic(fetcher.candles(pair, timeframe, w_start, w_end).candles,
+                   start, row["type"], timeframe,
+                   sr=None if pd.isna(sr) else float(sr), pair=pair,
+                   params=params)
+
+
 def ic_at(row, fetcher: CandleFetcher, params: Optional[ICParams] = None,
           zone: ZoneInfo = ZoneInfo("UTC")) -> Optional[datetime]:
     """The open time, in 'zone', of the indecision candle of a loaded
     journal row (see forex.indecision), on the trade's timeframe. The row's
     SR, if it has one, sets the HArea. None if there's no IC."""
-    params = params or ICParams()
-    pair, start, timeframe = row["pair"], _utc_start(row), row["timeframe"]
-    w_start, w_end = _ic_window(start, timeframe, params)
-    sr = pd.to_numeric(row.get("SR"), errors="coerce")
-    candle = find_ic(fetcher.candles(pair, timeframe, w_start, w_end).candles,
-                     start, row["type"], timeframe,
-                     sr=None if pd.isna(sr) else float(sr), pair=pair,
-                     params=params)
+    candle = _row_ic(row, fetcher, params)
     return None if candle is None else from_utc(candle.time, zone)
+
+
+def cong_at(row, fetcher: CandleFetcher, end: datetime,
+            ic_params: Optional[ICParams] = None,
+            params: Optional[CongestionParams] = None,
+            exit_utc: Optional[datetime] = None) -> Optional[int]:
+    """The number of candles in the congestion window right after the
+    indecision candle of a loaded journal row (see forex.congestion): the
+    candles where the trade's side isn't in control, using the candles up to
+    'end'. The window stops with the candle where the trade ended, at
+    'exit_utc', if it did. 0 if the window is too short to count; None if
+    the trade has no IC, or the window runs past 'end' or the latest
+    candle."""
+    ic = _row_ic(row, fetcher, ic_params)
+    if ic is None:
+        return None
+    candles = fetcher.candles(row["pair"], row["timeframe"], ic.time, end).candles
+    return congestion_after(candles, ic, row["pair"], row["type"], params,
+                            end=exit_utc)
 
 
 def run_trade(row, fetcher: CandleFetcher, strategy: str = "fixed",
@@ -801,7 +833,8 @@ def run_trade(row, fetcher: CandleFetcher, strategy: str = "fixed",
               zone: ZoneInfo = ZoneInfo("UTC"),
               prices: str = "mid") -> dict:
     """Replay one journal row and return its RESULT_COLUMNS, with times in
-    'zone', the journal's time zone."""
+    'zone', the journal's time zone, plus "_exit_utc": when the trade ended,
+    in UTC, or None if it didn't."""
     max_candles = max_candles or trade_management_params.numperiods
     pair, timeframe = row["pair"], row["timeframe"]
     period = candle_period(timeframe)
@@ -832,7 +865,7 @@ def run_trade(row, fetcher: CandleFetcher, strategy: str = "fixed",
 
     result = {"entered": False, "entry_time": None, "exit_reason": None,
               "exit_price": None, "exit_time": None, "pips": None,
-              "both_hit": False}
+              "both_hit": False, "_exit_utc": None}
 
     trade.initialise(expires=expires, connect=False)
     if not trade.entered:
@@ -859,6 +892,7 @@ def run_trade(row, fetcher: CandleFetcher, strategy: str = "fixed",
         end = trade.exit_minute or trade.end
         result["exit_time"] = (from_utc(end, zone)
                                if isinstance(end, datetime) else None)
+        result["_exit_utc"] = end if isinstance(end, datetime) else None
         result["pips"] = trade.pips
     return result
 
@@ -872,7 +906,8 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                 timezone: Optional[str] = None,
                 prices: str = "mid",
                 divergence: Union[bool, DivergenceParams] = True,
-                ic: Union[bool, ICParams] = True) -> pd.DataFrame:
+                ic: Union[bool, ICParams] = True,
+                cong: Union[bool, CongestionParams] = True) -> pd.DataFrame:
     """Replay every trade in a journal against OANDA prices.
 
     Arguments:
@@ -909,6 +944,12 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
             forex.indecision), with the default settings or those of an
             ICParams given here. The journal's SR column, if it has one,
             sets the HArea. False leaves it out.
+        cong: add CONG_COLUMN, the number of candles in the congestion
+              window after the IC, where the trade's side isn't in control
+              (see forex.congestion), with the default
+              settings or those of a CongestionParams given here. The IC is
+              found with the settings of 'ic' (the defaults if it's False).
+              False leaves it out.
 
     Returns:
         The journal, starting with its id and pair columns (a trade without
@@ -930,6 +971,14 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
         and, with 'ic', IC_COLUMN:
             ic_calc            open time of the trade's indecision candle;
                                empty when no candle qualifies
+        and, with 'cong', CONG_COLUMN:
+            cong_start_calc    candles right after the IC moving sideways
+                               or against the trade, until the trade's side
+                               closes more than 5 pips past the range of
+                               their bodies, or the trade ends;
+                               0 if fewer than 3; empty without an
+                               IC, or if the window is still running at the
+                               last candle available
     """
     if strategy not in STRATEGIES:
         raise ValueError(f"Unknown strategy {strategy!r}: use one of "
@@ -957,9 +1006,15 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
         ic_params = ic
     else:
         ic_params = ICParams() if ic else None
+    if isinstance(cong, CongestionParams):
+        cong_params = cong
+    else:
+        cong_params = CongestionParams() if cong else None
+    # the congestion window starts at the IC, which needs its candles
+    find_ic_with = ic_params or ICParams()
     try:
         _prefetch(df, fetcher, strategy, expires, max_candles, div_params,
-                  ic_params)
+                  find_ic_with if (ic_params or cong_params) else None)
         rows = [run_trade(row, fetcher, strategy, expires, max_candles, zone,
                           prices)
                 for _, row in df.iterrows()]
@@ -972,6 +1027,14 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
         if ic_params is not None:
             for row, (_, journal_row) in zip(rows, df.iterrows()):
                 row[IC_COLUMN] = ic_at(journal_row, fetcher, ic_params, zone)
+        if cong_params is not None:
+            for row, (_, journal_row) in zip(rows, df.iterrows()):
+                # the candles of the trade's replay, already downloaded
+                _, end = _window(_utc_start(journal_row),
+                                 journal_row["timeframe"], expires, max_candles)
+                row[CONG_COLUMN] = cong_at(journal_row, fetcher, end,
+                                           find_ic_with, cong_params,
+                                           exit_utc=row["_exit_utc"])
     finally:
         trade_management_params.numperiods = saved
 
@@ -989,7 +1052,8 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                                         if c not in ("id", "pair")]]
     added = (RESULT_COLUMNS
              + (DIVERGENCE_COLUMNS if div_params is not None else [])
-             + ([IC_COLUMN] if ic_params is not None else []))
+             + ([IC_COLUMN] if ic_params is not None else [])
+             + ([CONG_COLUMN] if cong_params is not None else []))
     computed = pd.DataFrame(rows, index=df.index, columns=added)
     for col in added:
         results[col] = computed[col]
@@ -1112,6 +1176,11 @@ def main(argv=None) -> int:
     parser.add_argument("--no-ic", action="store_true",
                         help="don't add the ic_calc column (the open time of "
                              "each trade's indecision candle)")
+    parser.add_argument("--no-cong", action="store_true",
+                        help="don't add the cong_start_calc column (the "
+                             "number of candles after each trade's "
+                             "indecision candle where the trade's side isn't "
+                             "in control)")
     parser.add_argument("--timezone", default=tjournal_params.timezone,
                         metavar="ZONE",
                         help="time zone of the journal's times, e.g. "
@@ -1174,7 +1243,7 @@ def _main(args) -> int:
                               strategy_column=args.strategy_column,
                               timezone=args.timezone, prices=args.prices,
                               divergence=not args.no_divergence,
-                              ic=not args.no_ic)
+                              ic=not args.no_ic, cong=not args.no_cong)
     except (JournalError, OandaAuthError, OandaAPIError, FileNotFoundError,
             requests.exceptions.ConnectionError) as err:
         print(f"error: {err}", file=sys.stderr)
