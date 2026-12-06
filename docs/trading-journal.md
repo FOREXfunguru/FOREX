@@ -102,6 +102,8 @@ The results file is your journal, with `id` and `pair` as its first two columns,
 | `divergence_calc` | `Y` or `N`: whether there was an RSI divergence at `start` on the trade's timeframe (see [RSI divergence](#rsi-divergence)) |
 | `divergence_D_calc` | the same on the daily chart |
 | `ic_calc` | open time of the trade's [indecision candle](#indecision-candle-ic), in the journal's time zone; empty when no candle qualifies |
+| `bounces_calc` | number of [bounces off the trade's `SR`](#bounces-off-the-sr-level) in the 1000 candles before `start`: resistance bounces for a short, support bounces for a long |
+| `bounces_times_calc` | their turning points, in the journal's time zone, separated by `; ` |
 | `cong_start_calc` | number of candles in the [congestion window](#congestion-after-the-ic) right after the IC, where the trade's side isn't in control; 0 if fewer than 3 |
 
 Apart from the entry minute, times are candle open times, not the exact moment the price crossed.
@@ -174,6 +176,43 @@ For a short, counting from the candle of 11 November 2026 at 14:00 UTC, the next
 
 - **The step and the breakout** are in pips, so they mean more on a quiet pair than on a volatile one: 3 pips is a quarter of an average H8 candle on EUR/GBP, but a small fraction of one on GBP/JPY.
 - **`--no-cong`** (`cong=False` in Python) leaves the column out, and `run_journal(..., cong=CongestionParams(...))` uses other settings. The IC is found with the same settings as `ic_calc`.
+
+### Bounces off the S/R level
+
+`bounces_calc` counts how many times the price was pushed back from the trade's level (`SR`) in the 1000 candles before `start`: about 1¼ years of H8, or 4 years of daily. Only bounces from the trade's side count:
+
+- **a short counts resistance bounces:** price came up to the level from below and was pushed back down;
+- **a long counts support bounces:** price came down to the level from above and bounced back up.
+
+The level's area is `SR` ± 10 pips, and a visit to it counts as a bounce when:
+
+1. **price comes from away:** it enters the area from the bounce side (from below, for a short), having closed more than 1 ATR beyond the area on that side since it was last on the other side. Price falling through the level and turning straight back isn't a bounce;
+2. **it gets away again:** a close more than **1 ATR** beyond the area, on the bounce side, within **15 candles** of its last touch of the area. The visit lasts while the price keeps coming back into the area, so a level tested for days counts once;
+3. **the level holds:** a close more than **¾ ATR** beyond the far side of the area breaks the level and ends the visit. A smaller poke through it is part of the visit;
+4. **it stays away:** for the next **5 candles**, no close is back inside the area. Wicks may poke in.
+
+The ATR is the average range (high − low) of the 14 candles before the visit, in the same timeframe, so the rules mean the same on every pair. `bounces_times_calc` gives each bounce's turning point: the visit's highest candle for resistance, or lowest for support.
+
+Bounces are counted on each trade's own timeframe; `--bounces-timeframe D` (`bounces_timeframe="D"` in Python) counts them on another one. The cells are empty when the trade has no `SR`. `--no-bounces` (`bounces=False`) leaves the columns out, and `run_journal(..., bounces=BounceParams(...))` uses other settings. The candles come in the same bulk downloads as the rest.
+
+In Python, `find_bounces` in `forex.bounces` counts the bounces in any candles you give it:
+
+```python
+from forex.api.oanda.connect import Connect
+from forex.bounces import find_bounces
+
+clist = Connect(instrument="EUR_AUD", granularity="D").query(
+    "2015-01-01T22:00:00", "2018-12-02T22:00:00")
+for b in find_bounces(clist.candles, 1.54123, "long", "EUR_AUD"):
+    print(b.turning_point.time, b.turning_point.l, b.away.time, b.away.c)
+```
+```
+2015-10-11 21:00:00 1.53984 2015-10-12 21:00:00 1.57058
+2016-01-07 22:00:00 1.5366 2016-01-07 22:00:00 1.57149
+2016-01-28 22:00:00 1.52508 2016-02-04 22:00:00 1.57878
+```
+
+Three support bounces off 1.54123 before the long of December 2018. Each `Bounce` also has its `first_touch` candle, and the `atr` it was judged with.
 
 ### RSI divergence
 

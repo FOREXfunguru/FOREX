@@ -355,10 +355,11 @@ def test_results_written(sample_csv, tmp_path, suffix):
     run_journal(sample_csv, output=output, fetcher=CandleFetcher())
     read = pd.read_csv if suffix == ".csv" else pd.read_excel
     written = read(output)
-    assert list(written.columns[-11:]) == (runner.RESULT_COLUMNS
+    assert list(written.columns[-13:]) == (runner.RESULT_COLUMNS
                                            + runner.DIVERGENCE_COLUMNS
                                            + [runner.IC_COLUMN,
-                                              runner.CONG_COLUMN])
+                                              runner.CONG_COLUMN]
+                                           + runner.BOUNCES_COLUMNS)
     assert written["exit_reason"].tolist() == ["TP", "TP", "TP", "SL"]
     # on the trade's timeframe (H12 for the first trade, D for the others)
     # and on the daily chart
@@ -371,6 +372,12 @@ def test_results_written(sample_csv, tmp_path, suffix):
     # ICs; the CAD_JPY short goes sideways or up for 13 candles, but hits its
     # SL in the 2nd, which ends the window
     assert written[runner.CONG_COLUMN].tolist() == [0, 0, 0, 0]
+    # bounces off each SR in the 1000 candles before the start, and when
+    assert written[runner.BOUNCES_COLUMNS[0]].tolist() == [0, 3, 1, 4]
+    assert written[runner.BOUNCES_COLUMNS[1]].fillna("").tolist() == [
+        "", "11/10/2015 21:00; 07/01/2016 22:00; 28/01/2016 22:00",
+        "23/10/2008 21:00",
+        "31/08/2006 21:00; 08/10/2006 21:00; 25/10/2006 21:00; 15/04/2007 21:00"]
 
 
 def test_unknown_strategy(sample_csv):
@@ -1085,9 +1092,10 @@ def test_prices_validation(tmp_path):
 
 def test_sample_journal_bidask(sample_csv, tmp_path, capsys):
     output = tmp_path / "out.csv"
-    # without divergence, the IC and congestion, which use mid prices only
+    # without divergence, the IC, congestion and bounces, which use mid
+    # prices only
     assert main([str(sample_csv), "-o", str(output), "--prices", "bidask",
-                 "--no-divergence", "--no-ic", "--no-cong"]) == 0
+                 "--no-divergence", "--no-ic", "--no-cong", "--no-bounces"]) == 0
     assert "prices are bid/ask" in capsys.readouterr().out
     results = pd.read_csv(output)
     assert results["exit_reason"].tolist() == ["TP", "TP", "TP", "SL"]
@@ -1139,7 +1147,7 @@ def divergence_fetcher():
 def test_divergence_columns(tmp_path):
     fetcher = divergence_fetcher()
     results = divergence_journal(tmp_path, fetcher).set_index("id")
-    assert list(results.columns[-4:-2]) == runner.DIVERGENCE_COLUMNS
+    assert list(results.columns[-6:-4]) == runner.DIVERGENCE_COLUMNS
     got = {i: tuple(None if pd.isna(v) else v for v in row)
            for i, row in results[runner.DIVERGENCE_COLUMNS].iterrows()}
     assert got == {"short": ("Y", "N"),     # bearish divergence on H8 only
@@ -1173,13 +1181,15 @@ def test_no_divergence(tmp_path, monkeypatch):
     monkeypatch.setattr(runner.Connect, "query", fail)
     results = divergence_journal(tmp_path, fetcher, divergence=False)
     assert not set(runner.DIVERGENCE_COLUMNS) & set(results.columns)
-    assert list(results.columns[-9:]) == (runner.RESULT_COLUMNS
-                                          + [runner.IC_COLUMN, runner.CONG_COLUMN])
+    assert list(results.columns[-11:]) == (runner.RESULT_COLUMNS
+                                           + [runner.IC_COLUMN, runner.CONG_COLUMN]
+                                           + runner.BOUNCES_COLUMNS)
 
 
 def test_cli_no_divergence(sample_csv, tmp_path):
     output = tmp_path / "out.csv"
-    assert main([str(sample_csv), "-o", str(output), "--no-divergence"]) == 0
+    assert main([str(sample_csv), "-o", str(output), "--no-divergence",
+                 "--no-bounces"]) == 0
     written = pd.read_csv(output)
     assert not set(runner.DIVERGENCE_COLUMNS) & set(written.columns)
 
@@ -1313,3 +1323,68 @@ def test_no_ic_no_cong(tmp_path):
     results = run_journal(path, fetcher=fetcher, divergence=False)
     assert pd.isna(results[runner.IC_COLUMN].iloc[0])
     assert pd.isna(results[runner.CONG_COLUMN].iloc[0])
+
+
+# Bounces off the S/R level before the start
+
+# AUD_USD resistance at 0.7000 (area 0.6990-0.7010). Every candle is 10 pips
+# high, so the ATR is 10 pips. One bounce: price comes up from well below,
+# touches the area, turns at 0.7002 and closes 12 pips below the area.
+BOUNCE_ROWS = ([(0.6950, 0.6955)] * 14 + [(0.6965, 0.6970), (0.6975, 0.6980)]
+               + [(0.6985, 0.6988), (0.6992, 0.6995), (0.6978, 0.6982),
+                  (0.6965, 0.6968)] + [(0.6955, 0.6960)] * 8)
+BOUNCE_FROM = dt.datetime(2025, 6, 2, 5)    # summer: UK time is UTC + 1
+
+
+def bounce_candles(step=dt.timedelta(hours=8), granularity="H8"):
+    return candles([(c, round(l + 0.0010, 5), l, c) for l, c in BOUNCE_ROWS],
+                   start=BOUNCE_FROM, step=step, granularity=granularity)
+
+
+def bounce_journal(tmp_path, fetcher, sr="0.7000", **kwargs):
+    # a start inside the last candle; an entry the price never reaches
+    start = BOUNCE_FROM + dt.timedelta(hours=8) * (len(BOUNCE_ROWS) - 1) + dt.timedelta(hours=1)
+    uk = from_utc(start, UK)
+    body = f"t,AUD_USD,H8,{uk:%d/%m/%Y %H:%M},short,0.7100,0.7150,0.6900,{sr}\n"
+    path = write_csv(tmp_path, body, header=IC_HEADER)
+    return run_journal(path, fetcher=fetcher, divergence=False, ic=False,
+                       cong=False, timezone="Europe/London", **kwargs).iloc[0]
+
+
+def test_bounce_columns(tmp_path):
+    r = bounce_journal(tmp_path, offline_fetcher(bounce_candles()))
+    assert r[runner.BOUNCES_COLUMNS[0]] == 1
+    # the turning point is the 18th candle: 05:00 UTC + 17 x 8 hours,
+    # in UK time
+    turn = from_utc(BOUNCE_FROM + dt.timedelta(hours=8 * 17), UK)
+    assert r[runner.BOUNCES_COLUMNS[1]] == f"{turn:%d/%m/%Y %H:%M}"
+
+
+def test_bounces_on_another_timeframe(tmp_path):
+    # the same pattern on daily candles; the trade's own H8 candles have none
+    flat = candles([(0.6950, 0.6960, 0.6950, 0.6955)] * len(BOUNCE_ROWS),
+                   start=BOUNCE_FROM, step=dt.timedelta(hours=8), granularity="H8")
+    daily = candles([(c, round(l + 0.0010, 5), l, c) for l, c in BOUNCE_ROWS],
+                    start=BOUNCE_FROM - dt.timedelta(days=len(BOUNCE_ROWS)),
+                    step=dt.timedelta(days=1), granularity="D")
+    fetcher = offline_fetcher(flat, daily)
+    assert bounce_journal(tmp_path, fetcher)[runner.BOUNCES_COLUMNS[0]] == 0
+    r = bounce_journal(tmp_path, fetcher, bounces_timeframe="D")
+    assert r[runner.BOUNCES_COLUMNS[0]] == 1
+    with pytest.raises(ValueError, match="Unsupported timeframe"):
+        bounce_journal(tmp_path, fetcher, bounces_timeframe="W")
+
+
+def test_bounce_settings_and_no_bounces(tmp_path):
+    from forex.bounces import BounceParams
+
+    fetcher = offline_fetcher(bounce_candles())
+    # getting away by 3 ATRs: none
+    r = bounce_journal(tmp_path, fetcher, bounces=BounceParams(away_atr=3))
+    assert r[runner.BOUNCES_COLUMNS[0]] == 0
+    assert pd.isna(r[runner.BOUNCES_COLUMNS[1]]) or r[runner.BOUNCES_COLUMNS[1]] == ""
+    # no SR: nothing to count
+    r = bounce_journal(tmp_path, fetcher, sr="")
+    assert pd.isna(r[runner.BOUNCES_COLUMNS[0]]) and pd.isna(r[runner.BOUNCES_COLUMNS[1]])
+    r = bounce_journal(tmp_path, fetcher, bounces=False)
+    assert not set(runner.BOUNCES_COLUMNS) & set(r.index)

@@ -33,6 +33,7 @@ import pandas as pd
 import requests
 
 from forex.api.oanda.connect import Connect, OandaAPIError, OandaAuthError
+from forex.bounces import BounceParams, find_bounces
 from forex.candle import Candle, CandleList
 from forex.congestion import CongestionParams, congestion_after
 from forex.divergence import RSI_WARMUP, DivergenceParams, detect_divergence
@@ -95,6 +96,13 @@ IC_COLUMN = f"ic{DIVERGENCE_SUFFIX}"
 # congestion window right after the IC, where the trade's side isn't in
 # control (see forex.congestion)
 CONG_COLUMN = f"cong_start{DIVERGENCE_SUFFIX}"
+
+# Columns added by run_journal with bounces=True: the number of bounces off
+# the trade's S/R level before its start (see forex.bounces), and their
+# turning points in the journal's time zone, "; "-separated
+BOUNCES_COLUMNS = [f"bounces{DIVERGENCE_SUFFIX}",
+                   f"bounces_times{DIVERGENCE_SUFFIX}"]
+BOUNCE_TIME_FORMAT = "%d/%m/%Y %H:%M"
 
 # Smaller candles used to decide whether the SL or the TP came first when a
 # candle touches both
@@ -664,11 +672,14 @@ def _merge(windows: List[Tuple[datetime, datetime]],
 def _prefetch(df: pd.DataFrame, fetcher: CandleFetcher, strategy: str,
               expires: int, max_candles: int,
               divergence: Optional[DivergenceParams] = None,
-              ic: Optional[ICParams] = None) -> None:
+              ic: Optional[ICParams] = None,
+              bounces: Optional[BounceParams] = None,
+              bounces_timeframe: Optional[str] = None) -> None:
     """Download every pair and timeframe the journal needs, merging the
     ranges of trades that are close in time into one download. With
-    'divergence' or 'ic', also the candles before each start that detecting
-    them needs."""
+    'divergence', 'ic' or 'bounces', also the candles before each start that
+    detecting them needs; bounces on 'bounces_timeframe', or the trade's
+    own."""
     needed: Dict[Tuple[str, str], List[Tuple[datetime, datetime]]] = {}
     for _, row in df.iterrows():
         window = _window(_utc_start(row), row["timeframe"], expires, max_candles)
@@ -684,6 +695,10 @@ def _prefetch(df: pd.DataFrame, fetcher: CandleFetcher, strategy: str,
         if ic is not None:
             needed.setdefault((row["pair"], row["timeframe"]), []).append(
                 _ic_window(_utc_start(row), row["timeframe"], ic))
+        if bounces is not None and _row_sr(row) is not None:
+            tf = bounces_timeframe or row["timeframe"]
+            needed.setdefault((row["pair"], tf), []).append(
+                _bounces_window(_utc_start(row), tf, bounces))
     for (pair, tf), windows in needed.items():
         gap = candle_period(tf) * 1000
         for s, e in _merge(windows, gap):
@@ -808,6 +823,47 @@ def ic_at(row, fetcher: CandleFetcher, params: Optional[ICParams] = None,
     return None if candle is None else from_utc(candle.time, zone)
 
 
+# Bounces off the S/R level before the start
+
+def _row_sr(row) -> Optional[float]:
+    """The row's SR as a number, or None if it has none"""
+    sr = pd.to_numeric(row.get("SR"), errors="coerce")
+    return None if pd.isna(sr) else float(sr)
+
+
+def _bounces_window(start: datetime, timeframe: str,
+                    params: BounceParams) -> Tuple[datetime, datetime]:
+    """Time range of the candles bounces are counted in: the lookback, and
+    the candles for the first ATR, doubled to allow for weekends and
+    holidays."""
+    period = candle_period(timeframe)
+    return start - period * (params.lookback + params.atr_candles) * 2, start
+
+
+def bounces_at(row, fetcher: CandleFetcher, timeframe: str,
+               params: Optional[BounceParams] = None,
+               zone: ZoneInfo = ZoneInfo("UTC")) -> Tuple[Optional[int], Optional[str]]:
+    """The bounces off a loaded journal row's SR before its start, on
+    'timeframe' (see forex.bounces): their number, and their turning points
+    in 'zone' as text. (None, None) if the row has no SR or there are too
+    few candles before the start."""
+    params = params or BounceParams()
+    sr = _row_sr(row)
+    if sr is None:
+        return None, None
+    start, period = _utc_start(row), candle_period(timeframe)
+    w_start, w_end = _bounces_window(start, timeframe, params)
+    done = [c for c in fetcher.candles(row["pair"], timeframe, w_start, w_end).candles
+            if c.time + period <= start]
+    done = done[-(params.lookback + params.atr_candles):]
+    if len(done) <= params.atr_candles:
+        return None, None
+    found = find_bounces(done, sr, row["type"], row["pair"], params)
+    times = "; ".join(f"{from_utc(b.turning_point.time, zone):{BOUNCE_TIME_FORMAT}}"
+                      for b in found)
+    return len(found), times
+
+
 def cong_at(row, fetcher: CandleFetcher, end: datetime,
             ic_params: Optional[ICParams] = None,
             params: Optional[CongestionParams] = None,
@@ -907,7 +963,9 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                 prices: str = "mid",
                 divergence: Union[bool, DivergenceParams] = True,
                 ic: Union[bool, ICParams] = True,
-                cong: Union[bool, CongestionParams] = True) -> pd.DataFrame:
+                cong: Union[bool, CongestionParams] = True,
+                bounces: Union[bool, BounceParams] = True,
+                bounces_timeframe: Optional[str] = None) -> pd.DataFrame:
     """Replay every trade in a journal against OANDA prices.
 
     Arguments:
@@ -950,6 +1008,11 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
               settings or those of a CongestionParams given here. The IC is
               found with the settings of 'ic' (the defaults if it's False).
               False leaves it out.
+        bounces: add BOUNCES_COLUMNS, the bounces off each trade's SR before
+                 its start (see forex.bounces), with the default settings or
+                 those of a BounceParams given here. False leaves them out.
+        bounces_timeframe: the timeframe bounces are counted on, e.g. "D";
+                           by default each trade's own
 
     Returns:
         The journal, starting with its id and pair columns (a trade without
@@ -979,6 +1042,12 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                                0 if fewer than 3; empty without an
                                IC, or if the window is still running at the
                                last candle available
+        and, with 'bounces', BOUNCES_COLUMNS:
+            bounces_calc       number of bounces off the SR in the 1000
+                               candles before the start: resistance for a
+                               short, support for a long
+            bounces_times_calc their turning points, "; "-separated
+        Both are empty without an SR, or with too few candles.
     """
     if strategy not in STRATEGIES:
         raise ValueError(f"Unknown strategy {strategy!r}: use one of "
@@ -1010,11 +1079,18 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
         cong_params = cong
     else:
         cong_params = CongestionParams() if cong else None
+    if isinstance(bounces, BounceParams):
+        bounce_params = bounces
+    else:
+        bounce_params = BounceParams() if bounces else None
+    if bounces_timeframe is not None:
+        candle_period(bounces_timeframe)        # rejects unknown timeframes
     # the congestion window starts at the IC, which needs its candles
     find_ic_with = ic_params or ICParams()
     try:
         _prefetch(df, fetcher, strategy, expires, max_candles, div_params,
-                  find_ic_with if (ic_params or cong_params) else None)
+                  find_ic_with if (ic_params or cong_params) else None,
+                  bounce_params, bounces_timeframe)
         rows = [run_trade(row, fetcher, strategy, expires, max_candles, zone,
                           prices)
                 for _, row in df.iterrows()]
@@ -1035,6 +1111,12 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                 row[CONG_COLUMN] = cong_at(journal_row, fetcher, end,
                                            find_ic_with, cong_params,
                                            exit_utc=row["_exit_utc"])
+        if bounce_params is not None:
+            for row, (_, journal_row) in zip(rows, df.iterrows()):
+                tf = bounces_timeframe or journal_row["timeframe"]
+                (row[BOUNCES_COLUMNS[0]],
+                 row[BOUNCES_COLUMNS[1]]) = bounces_at(journal_row, fetcher, tf,
+                                                       bounce_params, zone)
     finally:
         trade_management_params.numperiods = saved
 
@@ -1053,7 +1135,8 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
     added = (RESULT_COLUMNS
              + (DIVERGENCE_COLUMNS if div_params is not None else [])
              + ([IC_COLUMN] if ic_params is not None else [])
-             + ([CONG_COLUMN] if cong_params is not None else []))
+             + ([CONG_COLUMN] if cong_params is not None else [])
+             + (BOUNCES_COLUMNS if bounce_params is not None else []))
     computed = pd.DataFrame(rows, index=df.index, columns=added)
     for col in added:
         results[col] = computed[col]
@@ -1181,6 +1264,13 @@ def main(argv=None) -> int:
                              "number of candles after each trade's "
                              "indecision candle where the trade's side isn't "
                              "in control)")
+    parser.add_argument("--no-bounces", action="store_true",
+                        help="don't add the bounces_calc and "
+                             "bounces_times_calc columns (bounces off each "
+                             "trade's SR before its start)")
+    parser.add_argument("--bounces-timeframe", metavar="TF",
+                        help="timeframe to count bounces on, e.g. D "
+                             "(default: each trade's own)")
     parser.add_argument("--timezone", default=tjournal_params.timezone,
                         metavar="ZONE",
                         help="time zone of the journal's times, e.g. "
@@ -1243,7 +1333,9 @@ def _main(args) -> int:
                               strategy_column=args.strategy_column,
                               timezone=args.timezone, prices=args.prices,
                               divergence=not args.no_divergence,
-                              ic=not args.no_ic, cong=not args.no_cong)
+                              ic=not args.no_ic, cong=not args.no_cong,
+                              bounces=not args.no_bounces,
+                              bounces_timeframe=args.bounces_timeframe)
     except (JournalError, OandaAuthError, OandaAPIError, FileNotFoundError,
             requests.exceptions.ConnectionError) as err:
         print(f"error: {err}", file=sys.stderr)
