@@ -117,6 +117,20 @@ The settings of `congestion_after` (see [Congestion after the IC](trading-journa
 | `min_candles` | `3` | shorter congestion windows give 0 |
 | `breakout_pips` | `5` | the trade's side breaks out of the congestion when a candle it controls closes more than this many pips past the range of the bodies (opens and closes) so far; a smaller move is a dip within it |
 
+## `BounceParams`: bounces off the S/R level
+
+The settings of `find_bounces` (see [Bounces off the S/R level](trading-journal.md#bounces-off-the-sr-level)), in `forex/bounces.py`. You pass an instance: `run_journal("trades.csv", bounces=BounceParams(lookback=500))`.
+
+| Name | Default | Used for |
+|---|---|---|
+| `sr_pips` | `10` | half-width of the level's area, in pips |
+| `away_atr` | `1` | a bounce closes more than this many ATRs beyond the area; price must also have been this far away on the bounce side before the visit |
+| `max_candles` | `15` | ... within this many candles of the visit's last touch of the area |
+| `min_away` | `5` | after getting away, no close back inside the area for this many candles |
+| `break_atr` | `0.75` | a close more than this many ATRs beyond the far side of the area breaks the level |
+| `atr_candles` | `14` | candles the ATR is averaged over |
+| `lookback` | `1000` | candles before a trade's start that `forex-journal` counts bounces in; `find_bounces` itself uses all the candles it's given |
+
 ## API settings
 
 `forex/api/params.py` defines the OANDA API settings, read the same way as above:
