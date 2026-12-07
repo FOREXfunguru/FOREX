@@ -302,9 +302,13 @@ def test_both_hit_unresolved_counts_as_sl(tmp_path):
 
 def test_open_and_pending_trades(tmp_path):
     fetcher = CandleFetcher()
-    today = fetcher.now.replace(hour=0, minute=0, second=0) - dt.timedelta(days=1)
-    recent = candles([(0.7100, 0.7120, 0.7090, 0.7110), FLAT], start=today
-                     - dt.timedelta(days=1))
+    # two daily candles ending yesterday, or earlier so that neither opens
+    # on a Saturday: there are no Saturday candles, and Trade.initialise
+    # skips Saturdays when looking for the entry
+    first = fetcher.now.replace(hour=0, minute=0, second=0) - dt.timedelta(days=2)
+    while 5 in (first.weekday(), (first + dt.timedelta(days=1)).weekday()):
+        first -= dt.timedelta(days=1)
+    recent = candles([(0.7100, 0.7120, 0.7090, 0.7110), FLAT], start=first)
     fetcher.add(recent, start=dt.datetime(2000, 1, 1), end=fetcher.now)
     fetcher.add(CandleList(instrument="AUD_USD", granularity="M1"),
                 start=dt.datetime(2000, 1, 1), end=fetcher.now)
