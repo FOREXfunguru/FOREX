@@ -26,6 +26,7 @@ test = [
 
 [project.scripts]
 forex-journal = "forex.trading_journal.journal_runner:main"
+forex-pine = "forex.trading_journal.tradingview:main"
 
 [project.urls]
 Repository = "https://github.com/FOREXfunguru/FOREX"

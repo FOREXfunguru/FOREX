@@ -46,6 +46,7 @@ AUD_USD D 0.7079-0.7054-0.7029 4.0 1319.7
 - [Pivots and support/resistance](docs/pivots-and-sr.md)
 - [Trade bot](docs/trade-bot.md)
 - [Trades and the trading journal](docs/trading-journal.md)
+- [TradingView](docs/tradingview.md): draw the journal's trades on TradingView charts
 - [Configuration](docs/configuration.md)
 - [Development](docs/development.md): set up, tests and CI
 
