@@ -86,6 +86,46 @@ A normal run checks the journal the same way first. It stops if there are errors
 
 In Python, `check_journal("trades.csv")` returns the list as a DataFrame, and `format_problems()` prints it as above.
 
+### Import trades from an OANDA export
+
+OANDA's web platform can export an account's transaction history as a .csv file. `forex-oanda-import` turns it into journal rows, with no token needed:
+
+```bash
+uv run forex-oanda-import transactions.csv -o new_trades.csv --like trades.csv --strategy breakout
+```
+
+It pieces each trade together from its transactions:
+
+| Journal column | From |
+|---|---|
+| `type` | the direction of the fill that opened it: Buy is long, Sell is short |
+| `start`, `entry` | that fill's time and price |
+| `SL`, `TP` | the stop-loss and take-profit set when it opened. A later change to them isn't used |
+| `end`, `exit` | the time and price of the fill that closed it; empty while it's still open |
+| `outcome` | `SL` or `TP` when its stop-loss (or trailing or guaranteed stop) or take-profit closed it; empty when you closed it yourself |
+| `id` | the pair, the start's date and the timeframe, such as `USDJPY 07DEC2026H8` |
+| `timeframe`, `strategy` | `--timeframe` (default `H8`) and `--strategy` (default empty), the same for every trade |
+
+The export's times are GMT. They're written in the journal's time zone, `Europe/London` by default, or `--timezone`. Every other column, such as `SR`, is left empty for you to fill in.
+
+**Options:**
+- **`--like trades.csv`:** writes your journal's columns, in its order, and leaves out trades it already has: the same pair, starting within 5 minutes. `--keep-existing` keeps them.
+- **Output:** without `-o`, the rows go next to the export, as `transactions_journal.csv`. The command never changes your journal, so you can check the new rows and then paste them into it.
+
+**Warnings:**
+- A fill that closes a trade opened before the export's first date is skipped.
+- A fill that closes only part of a trade is noted. The trade's `end`, `exit` and `outcome` come from the fill that closes the rest.
+
+For an export with a USD/JPY long that hit its stop-loss, and an EUR/CHF short still open, the command prints `wrote 2 trades to new_trades.csv (1 still open)` and writes:
+
+```
+timeframe,id,strategy,type,start,end,entry,SL,TP,SR,exit,outcome
+H8,USDJPY 07DEC2026H8,,long,07/12/2026 09:15:00,08/12/2026 13:45:00,150.00000,149.00000,152.00000,,149.00000,SL
+H8,EURCHF 08DEC2026H8,,short,08/12/2026 10:30:00,,0.94000,0.94500,0.93000,,,
+```
+
+In Python, `import_transactions("transactions.csv", like="trades.csv")` returns the rows as a DataFrame.
+
 ### Results
 
 The results file is your journal, with `id` and `pair` as its first two columns, followed by your other columns and these added ones (existing columns with the same names are replaced):

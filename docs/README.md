@@ -13,7 +13,7 @@
 2. [Market data](market-data.md): `Connect`, `Candle` and `CandleList`.
 3. [Pivots and support/resistance](pivots-and-sr.md): `PivotList`, `Segment`, `calc_SR` and `HArea`.
 4. [Trade bot](trade-bot.md): scan a period for trades with `TradeBot`.
-5. [Trades and the trading journal](trading-journal.md): run trades, compare strategies and work with `TradeJournal`.
+5. [Trades and the trading journal](trading-journal.md): run trades, compare strategies, import trades from an OANDA export and work with `TradeJournal`.
 6. [TradingView](tradingview.md): draw the journal's trades on TradingView charts with `forex-pine`.
 7. [Configuration](configuration.md): the parameters that tune each component.
 8. [Development](development.md): running the tests, recording API responses and CI.

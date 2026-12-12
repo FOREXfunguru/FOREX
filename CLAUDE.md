@@ -28,7 +28,7 @@ A Python library for working with forex price data from the OANDA v3 REST API. I
 | `src/forex/segment.py` | `Segment`, `SegmentList` |
 | `src/forex/harea.py` | `HArea`, `HAreaList` (horizontal support/resistance areas) |
 | `src/forex/trade_bot/` | `TradeBot` and helpers for stop-loss adjustment and trade prep |
-| `src/forex/trading_journal/` | `TradeJournal`, `Trade`, and the `OpenTrade` strategy subclasses (`FixedTrade`, `UnawareTrade`, `AwareTrade`, `BreakEvenTrade`, `TrackingTrade`, `TrackingAwareTrade`). `journal_runner.py` runs a CSV/xlsx journal with bulk candle downloads and is the `forex-journal` command. `tradingview.py` writes a Pine Script indicator that draws a journal's trades on TradingView and is the `forex-pine` command |
+| `src/forex/trading_journal/` | `TradeJournal`, `Trade`, and the `OpenTrade` strategy subclasses (`FixedTrade`, `UnawareTrade`, `AwareTrade`, `BreakEvenTrade`, `TrackingTrade`, `TrackingAwareTrade`). `journal_runner.py` runs a CSV/xlsx journal with bulk candle downloads and is the `forex-journal` command. `tradingview.py` writes a Pine Script indicator that draws a journal's trades on TradingView and is the `forex-pine` command. `oanda_import.py` turns an OANDA transaction history export into journal rows and is the `forex-oanda-import` command |
 | `src/forex/params.py` | Dataclasses holding the tunable parameters for each component |
 | `utils.py` | Shared helpers: pip math, date parsing, timeframe conversion, YAML config loading |
 | `docs/` | user documentation: guides per component, configuration reference, development |
