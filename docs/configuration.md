@@ -131,6 +131,16 @@ The settings of `find_bounces` (see [Bounces off the S/R level](trading-journal.
 | `atr_candles` | `14` | candles the ATR is averaged over |
 | `lookback` | `1000` | candles before a trade's start that `forex-journal` counts bounces in; `find_bounces` itself uses all the candles it's given |
 
+## `ReversalParams`: reversal after the SL
+
+The settings of `find_reversal` (see [Reversal after the SL](trading-journal.md#reversal-after-the-sl)), in `forex/reversal.py`. You pass an instance: `run_journal("trades.csv", reversal=ReversalParams(max_candles=30))`.
+
+| Name | Default | Used for |
+|---|---|---|
+| `swing_candles` | `5` | the trade's swing is the highest high (short) or lowest low (long) of this many candles that closed before the start |
+| `max_candles` | `60` | the TP must be hit within this many candles of the SL hit |
+| `max_beyond` | `2` | the reversal swing is at most this many SL distances (entry to SL) past the trade's swing |
+
 ## API settings
 
 `forex/api/params.py` defines the OANDA API settings, read the same way as above:

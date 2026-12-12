@@ -145,6 +145,8 @@ The results file is your journal, with `id` and `pair` as its first two columns,
 | `bounces_calc` | number of [bounces off the trade's `SR`](#bounces-off-the-sr-level) in the 1000 candles before `start`: resistance bounces for a short, support bounces for a long |
 | `bounces_times_calc` | their turning points, in the journal's time zone, separated by `; ` |
 | `cong_start_calc` | number of candles in the [congestion window](#congestion-after-the-ic) right after the IC, where the trade's side isn't in control; 0 if fewer than 3 |
+| `reversed_calc` | for a trade that hit its SL, whether the price then [reversed and hit the TP](#reversal-after-the-sl): how far it went past the trade's swing before turning, in pips, or `False`; empty for other trades |
+| `reversed_time_calc` | open time of the candle where it turned, in the journal's time zone |
 
 Apart from the entry minute, times are candle open times, not the exact moment the price crossed.
 
@@ -254,6 +256,45 @@ for b in find_bounces(clist.candles, 1.54123, "long", "EUR_AUD"):
 
 Three support bounces off 1.54123 before the long of December 2018. Each `Bounce` also has its `first_touch` candle, and the `atr` it was judged with.
 
+### Reversal after the SL
+
+`reversed_calc` tells, for a trade that hit its SL, whether the price then turned back and hit the TP: the losing trade was right about the move, but its SL was too tight. For a short (a long is the mirror image):
+
+1. **the trade's swing** is the highest high of the **5 candles** that closed before `start`: the swing the trade was placed against;
+2. **the reversal swing** is the highest high from the candle where the SL was hit to the one before the TP was hit;
+3. the trade **reversed** if the TP was hit within **60 candles** of the SL (4 weeks of H8), and the reversal swing is at most **2 SL distances** (entry to SL) above the trade's swing. Further than that, the price went on to a different move.
+
+`reversed_calc` is then how far the reversal swing went past the trade's swing, in pips, and `reversed_time_calc` when. Otherwise `reversed_calc` is `False`. The swings are wicks, on mid prices; with `--prices bidask`, the TP is checked on the price it fills on. A swing that turned before reaching the trade's swing gives negative pips.
+
+Only trades whose replay ended at the SL get a value. One that hits its SL after `--max-candles` (30) is a `timeout`; a larger `--max-candles` includes it. With a strategy that moves the SL, the SL hit is where the moved SL was hit. The cells are empty while it can't be told yet: the SL was hit less than 60 candles ago, and the TP hasn't been hit. A trade with an `RR` and no `TP` gets its TP from the RR.
+
+`--no-reversal` (`reversal=False` in Python) leaves the columns out, and `run_journal(..., reversal=ReversalParams(...))` uses other settings. The defaults agree with 113 of 137 losing trades marked by hand as reversed or not. The candles after the SL come in one more download per pair, for the trades that hit their SL.
+
+In Python, `find_reversal` in `forex.reversal` takes the candles and the time of the SL hit:
+
+```python
+from datetime import datetime
+
+from forex.api.oanda.connect import Connect
+from forex.reversal import find_reversal
+
+clist = Connect(instrument="EUR_USD", granularity="H8").query(
+    "2024-01-15T22:00:00", "2024-03-15T21:00:00")
+r = find_reversal(clist.candles, datetime(2024, 1, 18, 23), "short",
+                  1.08746, 1.09118, 1.08188, datetime(2024, 1, 23, 6),
+                  "EUR_USD", "H8")
+print(r.swing.time, r.swing.h)
+print(r.turning_point.time, r.turning_point.h, r.pips)
+print(r.tp_hit.time)
+```
+```
+2024-01-18 06:00:00 1.09068
+2024-01-24 14:00:00 1.09324 25.6
+2024-01-26 06:00:00
+```
+
+A short at 1.08746 with its SL at 1.09118, hit on 23 January: the price turned on the 24th, 25.6 pips above the trade's swing, and hit the TP at 1.08188 two days later. It returns `False` when the trade didn't reverse, and `None` when it can't be told yet. Times are UTC.
+
 ### RSI divergence
 
 `divergence_calc` and `divergence_D_calc` say whether there was a regular RSI divergence when the trade started: on the trade's own timeframe, and on the daily chart. The `_calc` suffix keeps them apart from divergence columns you fill in by hand. A cell is empty when OANDA has too few candles before `start` to tell.
@@ -355,7 +396,7 @@ The results file and the summary then contain just those trades.
 
 ### Fewer API calls
 
-Candles are downloaded in bulk and kept in memory: trades on the same pair and timeframe that are close in time share one download. The 4-trade journal above takes 9 requests with `--strategy fixed`: one per pair and timeframe, including the daily candles for the H12 trade's divergence, and one per trade for the minute candles of its entry candle. It takes 13 with a strategy that also needs H8 candles, and 8 and 12 with `--no-divergence`. Replaying the same trades with `TradeJournal` takes 49 requests.
+Candles are downloaded in bulk and kept in memory: trades on the same pair and timeframe that are close in time share one download. The 4-trade journal above takes 10 requests with `--strategy fixed`: one per pair and timeframe, including the daily candles for the H12 trade's divergence, one per trade for the minute candles of its entry candle, and one for the candles after the SL of the trade that hit it, to tell whether it reversed. It takes 15 with a strategy that also needs H8 candles, where two trades hit their SL, and 9 and 14 with `--no-divergence`. Replaying the same trades with `TradeJournal` takes 49 requests.
 
 To avoid downloads altogether, give `run_journal` a `CandleFetcher` that already holds your candles:
 

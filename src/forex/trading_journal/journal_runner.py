@@ -39,6 +39,7 @@ from forex.congestion import CongestionParams, congestion_after
 from forex.divergence import RSI_WARMUP, DivergenceParams, detect_divergence
 from forex.indecision import ICParams, find_ic
 from forex.params import clist_params, tjournal_params, trade_management_params
+from forex.reversal import ReversalParams, find_reversal
 from forex.trading_journal.open_trade import (AwareTrade, BreakEvenTrade,
                                               FixedTrade, TrackingAwareTrade,
                                               TrackingTrade, UnawareTrade)
@@ -103,6 +104,13 @@ CONG_COLUMN = f"cong_start{DIVERGENCE_SUFFIX}"
 BOUNCES_COLUMNS = [f"bounces{DIVERGENCE_SUFFIX}",
                    f"bounces_times{DIVERGENCE_SUFFIX}"]
 BOUNCE_TIME_FORMAT = "%d/%m/%Y %H:%M"
+
+# Columns added by run_journal with reversal=True, for trades that hit their
+# SL: how far, in pips, the price went past the trade's swing before turning
+# back to the TP, or False if it didn't reverse (see forex.reversal); and the
+# open time of the candle where it turned, in the journal's time zone
+REVERSAL_COLUMNS = [f"reversed{DIVERGENCE_SUFFIX}",
+                    f"reversed_time{DIVERGENCE_SUFFIX}"]
 
 # Smaller candles used to decide whether the SL or the TP came first when a
 # candle touches both
@@ -699,6 +707,13 @@ def _prefetch(df: pd.DataFrame, fetcher: CandleFetcher, strategy: str,
             tf = bounces_timeframe or row["timeframe"]
             needed.setdefault((row["pair"], tf), []).append(
                 _bounces_window(_utc_start(row), tf, bounces))
+    _fetch_windows(needed, fetcher)
+
+
+def _fetch_windows(needed: Dict[Tuple[str, str], List[Tuple[datetime, datetime]]],
+                   fetcher: CandleFetcher) -> None:
+    """Download the time ranges in 'needed', by pair and timeframe, merging
+    those that are close in time into one download."""
     for (pair, tf), windows in needed.items():
         gap = candle_period(tf) * 1000
         for s, e in _merge(windows, gap):
@@ -883,6 +898,64 @@ def cong_at(row, fetcher: CandleFetcher, end: datetime,
                             end=exit_utc)
 
 
+# Reversal after the SL
+
+def _reversal_window(start: datetime, timeframe: str, params: ReversalParams,
+                     sl_hit: datetime) -> Tuple[datetime, datetime]:
+    """Time range of the candles needed to tell whether a trade that hit its
+    SL at 'sl_hit' reversed: the swing candles before the start, and
+    max_candles candles after the SL hit, doubled to allow for weekends and
+    holidays."""
+    period = candle_period(timeframe)
+    return (start - period * (params.swing_candles + 1) * 2,
+            sl_hit + period * (params.max_candles + 1) * 2)
+
+
+def _prefetch_reversals(df: pd.DataFrame, rows: List[dict],
+                        fetcher: CandleFetcher, params: ReversalParams) -> None:
+    """Download the candles that finding reversals needs, for the trades
+    whose replay ('rows') ended at the SL."""
+    needed: Dict[Tuple[str, str], List[Tuple[datetime, datetime]]] = {}
+    for result, (_, row) in zip(rows, df.iterrows()):
+        if result["exit_reason"] == "SL" and result["_exit_utc"] is not None:
+            needed.setdefault((row["pair"], row["timeframe"]), []).append(
+                _reversal_window(_utc_start(row), row["timeframe"], params,
+                                 result["_exit_utc"]))
+    _fetch_windows(needed, fetcher)
+
+
+def reversal_at(row, fetcher: CandleFetcher, sl_hit: datetime,
+                params: Optional[ReversalParams] = None,
+                zone: ZoneInfo = ZoneInfo("UTC"),
+                prices: str = "mid") -> Tuple[Union[float, bool, None],
+                                              Optional[datetime]]:
+    """Whether a loaded journal row that hit its SL at 'sl_hit' (UTC) then
+    reversed and hit its TP (see forex.reversal): how far the price went
+    past the trade's swing before turning, in pips, and the open time of
+    the candle where it turned, in 'zone'. (False, None) if it didn't
+    reverse; (None, None) if it can't be told yet, or the row has neither a
+    TP nor an RR. 'prices' is as for run_journal: the TP is checked on the
+    prices it would fill on."""
+    params = params or ReversalParams()
+    entry, sl = float(row["entry"]), float(row["SL"])
+    if not _missing(row.get("TP")):
+        tp = float(row["TP"])
+    elif not _missing(row.get("RR")):
+        tp = entry + float(row["RR"]) * (entry - sl)
+    else:
+        return None, None
+    pair, timeframe, start = row["pair"], row["timeframe"], _utc_start(row)
+    w_start, w_end = _reversal_window(start, timeframe, params, sl_hit)
+    side = ("mid" if prices != "bidask"
+            else "bid" if row["type"] == "long" else "ask")
+    found = find_reversal(fetcher.candles(pair, timeframe, w_start, w_end).candles,
+                          start, row["type"], entry, sl, tp, sl_hit, pair,
+                          timeframe, params, side)
+    if not found:
+        return found, None
+    return found.pips, from_utc(found.turning_point.time, zone)
+
+
 def run_trade(row, fetcher: CandleFetcher, strategy: str = "fixed",
               expires: int = 4,
               max_candles: Optional[int] = None,
@@ -965,7 +1038,8 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                 ic: Union[bool, ICParams] = True,
                 cong: Union[bool, CongestionParams] = True,
                 bounces: Union[bool, BounceParams] = True,
-                bounces_timeframe: Optional[str] = None) -> pd.DataFrame:
+                bounces_timeframe: Optional[str] = None,
+                reversal: Union[bool, ReversalParams] = True) -> pd.DataFrame:
     """Replay every trade in a journal against OANDA prices.
 
     Arguments:
@@ -1013,6 +1087,10 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                  those of a BounceParams given here. False leaves them out.
         bounces_timeframe: the timeframe bounces are counted on, e.g. "D";
                            by default each trade's own
+        reversal: add REVERSAL_COLUMNS: for each trade that hit its SL,
+                  whether the price then reversed and hit the TP (see
+                  forex.reversal), with the default settings or those of a
+                  ReversalParams given here. False leaves them out.
 
     Returns:
         The journal, starting with its id and pair columns (a trade without
@@ -1048,6 +1126,15 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                                short, support for a long
             bounces_times_calc their turning points, "; "-separated
         Both are empty without an SR, or with too few candles.
+        and, with 'reversal', REVERSAL_COLUMNS, for trades that hit their SL:
+            reversed_calc      pips the price went past the trade's swing
+                               (the highest high, for a short, of the 5
+                               candles before the start) before turning and
+                               hitting the TP within 60 candles of the SL;
+                               False if it didn't, or went more than twice
+                               the SL distance past the swing first
+            reversed_time_calc open time of the candle where it turned
+        Both are empty for other trades, and while it can't be told yet.
     """
     if strategy not in STRATEGIES:
         raise ValueError(f"Unknown strategy {strategy!r}: use one of "
@@ -1083,6 +1170,10 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
         bounce_params = bounces
     else:
         bounce_params = BounceParams() if bounces else None
+    if isinstance(reversal, ReversalParams):
+        reversal_params = reversal
+    else:
+        reversal_params = ReversalParams() if reversal else None
     if bounces_timeframe is not None:
         candle_period(bounces_timeframe)        # rejects unknown timeframes
     # the congestion window starts at the IC, which needs its candles
@@ -1117,6 +1208,15 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                 (row[BOUNCES_COLUMNS[0]],
                  row[BOUNCES_COLUMNS[1]]) = bounces_at(journal_row, fetcher, tf,
                                                        bounce_params, zone)
+        if reversal_params is not None:
+            # the SL hits are known now: download what comes after them
+            _prefetch_reversals(df, rows, fetcher, reversal_params)
+            for row, (_, journal_row) in zip(rows, df.iterrows()):
+                if row["exit_reason"] == "SL" and row["_exit_utc"] is not None:
+                    (row[REVERSAL_COLUMNS[0]],
+                     row[REVERSAL_COLUMNS[1]]) = reversal_at(
+                        journal_row, fetcher, row["_exit_utc"],
+                        reversal_params, zone, prices)
     finally:
         trade_management_params.numperiods = saved
 
@@ -1136,7 +1236,8 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
              + (DIVERGENCE_COLUMNS if div_params is not None else [])
              + ([IC_COLUMN] if ic_params is not None else [])
              + ([CONG_COLUMN] if cong_params is not None else [])
-             + (BOUNCES_COLUMNS if bounce_params is not None else []))
+             + (BOUNCES_COLUMNS if bounce_params is not None else [])
+             + (REVERSAL_COLUMNS if reversal_params is not None else []))
     computed = pd.DataFrame(rows, index=df.index, columns=added)
     for col in added:
         results[col] = computed[col]
@@ -1271,6 +1372,10 @@ def main(argv=None) -> int:
     parser.add_argument("--bounces-timeframe", metavar="TF",
                         help="timeframe to count bounces on, e.g. D "
                              "(default: each trade's own)")
+    parser.add_argument("--no-reversal", action="store_true",
+                        help="don't add the reversed_calc and "
+                             "reversed_time_calc columns (whether each trade "
+                             "that hit its SL then reversed and hit its TP)")
     parser.add_argument("--timezone", default=tjournal_params.timezone,
                         metavar="ZONE",
                         help="time zone of the journal's times, e.g. "
@@ -1335,7 +1440,8 @@ def _main(args) -> int:
                               divergence=not args.no_divergence,
                               ic=not args.no_ic, cong=not args.no_cong,
                               bounces=not args.no_bounces,
-                              bounces_timeframe=args.bounces_timeframe)
+                              bounces_timeframe=args.bounces_timeframe,
+                              reversal=not args.no_reversal)
     except (JournalError, OandaAuthError, OandaAPIError, FileNotFoundError,
             requests.exceptions.ConnectionError) as err:
         print(f"error: {err}", file=sys.stderr)
