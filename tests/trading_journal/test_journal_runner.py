@@ -340,8 +340,10 @@ def test_sample_journal(sample_csv, strategy, expected):
     assert list(zip(results["exit_reason"], results["pips"])) == expected
     # 4 trades on 4 pairs: 1 request per pair and timeframe, including the
     # daily candles for the H12 trade's divergence, plus 1 per trade for the
-    # 1-minute candles of its entry candle
-    assert fetcher.requests == (5 if strategy == "fixed" else 9) + 4
+    # 1-minute candles of its entry candle, and 1 per trade that hit its SL
+    # for the candles after it, to tell whether it reversed
+    sl_trades = sum(reason == "SL" for reason, _ in expected)
+    assert fetcher.requests == (5 if strategy == "fixed" else 9) + 4 + sl_trades
 
 
 def test_summarise_by_strat(sample_csv):
@@ -358,12 +360,14 @@ def test_results_written(sample_csv, tmp_path, suffix):
     output = tmp_path / f"results{suffix}"
     run_journal(sample_csv, output=output, fetcher=CandleFetcher())
     read = pd.read_csv if suffix == ".csv" else pd.read_excel
-    written = read(output)
-    assert list(written.columns[-13:]) == (runner.RESULT_COLUMNS
+    # as written: pandas would read a lone boolean as 0.0 in a float column
+    written = read(output, dtype={runner.REVERSAL_COLUMNS[0]: object})
+    assert list(written.columns[-15:]) == (runner.RESULT_COLUMNS
                                            + runner.DIVERGENCE_COLUMNS
                                            + [runner.IC_COLUMN,
                                               runner.CONG_COLUMN]
-                                           + runner.BOUNCES_COLUMNS)
+                                           + runner.BOUNCES_COLUMNS
+                                           + runner.REVERSAL_COLUMNS)
     assert written["exit_reason"].tolist() == ["TP", "TP", "TP", "SL"]
     # on the trade's timeframe (H12 for the first trade, D for the others)
     # and on the daily chart
@@ -382,6 +386,11 @@ def test_results_written(sample_csv, tmp_path, suffix):
         "", "11/10/2015 21:00; 07/01/2016 22:00; 28/01/2016 22:00",
         "23/10/2008 21:00",
         "31/08/2006 21:00; 08/10/2006 21:00; 25/10/2006 21:00; 15/04/2007 21:00"]
+    # only the CAD_JPY short hit its SL, and the price didn't reverse to its TP
+    reversed_ = written[runner.REVERSAL_COLUMNS[0]]
+    # FALSE in Excel, False in a .csv file
+    assert reversed_[:3].isna().all() and reversed_[3] in (False, "False")
+    assert written[runner.REVERSAL_COLUMNS[1]].isna().all()
 
 
 def test_unknown_strategy(sample_csv):
@@ -1151,7 +1160,7 @@ def divergence_fetcher():
 def test_divergence_columns(tmp_path):
     fetcher = divergence_fetcher()
     results = divergence_journal(tmp_path, fetcher).set_index("id")
-    assert list(results.columns[-6:-4]) == runner.DIVERGENCE_COLUMNS
+    assert list(results.columns[-8:-6]) == runner.DIVERGENCE_COLUMNS
     got = {i: tuple(None if pd.isna(v) else v for v in row)
            for i, row in results[runner.DIVERGENCE_COLUMNS].iterrows()}
     assert got == {"short": ("Y", "N"),     # bearish divergence on H8 only
@@ -1185,9 +1194,10 @@ def test_no_divergence(tmp_path, monkeypatch):
     monkeypatch.setattr(runner.Connect, "query", fail)
     results = divergence_journal(tmp_path, fetcher, divergence=False)
     assert not set(runner.DIVERGENCE_COLUMNS) & set(results.columns)
-    assert list(results.columns[-11:]) == (runner.RESULT_COLUMNS
+    assert list(results.columns[-13:]) == (runner.RESULT_COLUMNS
                                            + [runner.IC_COLUMN, runner.CONG_COLUMN]
-                                           + runner.BOUNCES_COLUMNS)
+                                           + runner.BOUNCES_COLUMNS
+                                           + runner.REVERSAL_COLUMNS)
 
 
 def test_cli_no_divergence(sample_csv, tmp_path):
@@ -1392,3 +1402,62 @@ def test_bounce_settings_and_no_bounces(tmp_path):
     assert pd.isna(r[runner.BOUNCES_COLUMNS[0]]) and pd.isna(r[runner.BOUNCES_COLUMNS[1]])
     r = bounce_journal(tmp_path, fetcher, bounces=False)
     assert not set(runner.BOUNCES_COLUMNS) & set(r.index)
+
+
+# Reversal after the SL
+
+# The LONG trade (entry 0.7100, SL 0.6900, TP 0.7300) on daily candles. Its
+# swing is the lowest low of the 5 candles before the start, 0.7050. It hits
+# its SL the day after the start, turns at 0.6850, 200 pips past the swing,
+# and hits the TP 3 days after the SL.
+REVERSAL_ROWS = [
+    (0.7150, 0.7160, 0.7100, 0.7120), (0.7120, 0.7130, 0.7080, 0.7100),
+    (0.7100, 0.7110, 0.7050, 0.7090),       # the trade's swing
+    (0.7090, 0.7120, 0.7070, 0.7110), (0.7110, 0.7140, 0.7090, 0.7130),
+    (0.7100, 0.7120, 0.7090, 0.7110),       # the start: entry reached
+    (0.7000, 0.7010, 0.6880, 0.6890),       # SL
+    (0.6890, 0.6900, 0.6850, 0.6880),       # the turning point
+    FLAT,
+    (0.7200, 0.7310, 0.7190, 0.7300)]       # TP
+
+
+def reversal_journal(tmp_path, body=LONG, **kwargs):
+    fetcher = offline_fetcher(candles(REVERSAL_ROWS,
+                                      start=START - dt.timedelta(days=5)))
+    return run_rows(tmp_path, body, fetcher, divergence=False, ic=False,
+                    cong=False, bounces=False, **kwargs).iloc[0]
+
+
+def test_reversal_columns(tmp_path):
+    r = reversal_journal(tmp_path)
+    assert r["exit_reason"] == "SL"
+    assert r[runner.REVERSAL_COLUMNS[0]] == 200.0
+    assert r[runner.REVERSAL_COLUMNS[1]] == START + dt.timedelta(days=2)
+
+
+def test_reversal_settings_and_no_reversal(tmp_path):
+    from forex.reversal import ReversalParams
+
+    # 200 pips past the swing: more than half the 200-pip SL distance
+    r = reversal_journal(tmp_path, reversal=ReversalParams(max_beyond=0.5))
+    # numpy's False, in a column of one trade
+    assert r[runner.REVERSAL_COLUMNS[0]] == False  # noqa: E712
+    assert pd.isna(r[runner.REVERSAL_COLUMNS[1]])
+    # a TP from the RR: 1 x 200 pips, 0.7300 again
+    r = reversal_journal(tmp_path, LONG.replace("0.7300,,", ",1,"))
+    assert r[runner.REVERSAL_COLUMNS[0]] == 200.0
+    # 1.5 x 200 pips: 0.7400, which the candles haven't reached yet
+    r = reversal_journal(tmp_path, LONG.replace("0.7300,,", ",1.5,"))
+    assert pd.isna(r[runner.REVERSAL_COLUMNS[0]])
+    # only trades that hit their SL
+    r = reversal_journal(tmp_path, LONG.replace("0.6900", "0.6800"))
+    assert r["exit_reason"] == "TP"
+    assert pd.isna(r[runner.REVERSAL_COLUMNS[0]])
+    r = reversal_journal(tmp_path, reversal=False)
+    assert not set(runner.REVERSAL_COLUMNS) & set(r.index)
+
+
+def test_cli_no_reversal(sample_csv, tmp_path):
+    output = tmp_path / "out.csv"
+    assert main([str(sample_csv), "-o", str(output), "--no-reversal"]) == 0
+    assert not set(runner.REVERSAL_COLUMNS) & set(pd.read_csv(output).columns)
