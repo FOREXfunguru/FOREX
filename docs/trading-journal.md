@@ -147,6 +147,8 @@ The results file is your journal, with `id` and `pair` as its first two columns,
 | `cong_start_calc` | number of candles in the [congestion window](#congestion-after-the-ic) right after the IC, where the trade's side isn't in control; 0 if fewer than 3 |
 | `days_since_break_calc` | days since the [last clear break of the trade's `SR`](#days-since-the-level-broke): 3 daily closes in a row beyond it, above it for a short, below it for a long; 10000 if there's none in OANDA's history |
 | `break_time_calc` | open time of the break's last daily candle, in the journal's time zone |
+| `smma_calc` | the [SMMA 200](#smma-at-the-start) of the closes at the last candle completed before `start`, on the trade's timeframe |
+| `smma_distance_calc` | its distance from that candle's close, in pips: positive on the TP side (above the price for a long, below it for a short), negative on the SL side |
 | `reversed_calc` | for a trade that hit its SL, whether the price then [reversed and hit the TP](#reversal-after-the-sl): how far it went past the trade's swing before turning, in pips, or `False`; empty for other trades |
 | `reversed_time_calc` | open time of the candle where it turned, in the journal's time zone |
 
@@ -288,6 +290,42 @@ print(b.last.time, b.last.c)
 ```
 
 Before the short of October 2018, GBP/AUD last closed above 1.87074 from April 2016 to the day of the Brexit vote, the daily candle that opened on 22 June 2016 at 21:00 UTC. It returns `None` when there's no break in the candles. Times are UTC.
+
+### SMMA at the start
+
+`smma_calc` is the smoothed moving average (SMMA) of the closes with length 200, as TradingView's Smoothed Moving Average (`ta.rma`) gives it: the plain average of the first 200 closes, then for each candle after them
+
+```
+SMMA = (previous SMMA × 199 + close) / 200
+```
+
+It's taken at the last candle completed before `start`, on the trade's own timeframe, and `smma_distance_calc` is how far it is from that candle's close, in pips:
+
+- **positive:** the SMMA is on the TP side, above the price for a long or below it for a short: the price moves towards it if the trade works;
+- **negative:** it's on the SL side, behind the trade.
+
+The SMMA depends a little on the candle it starts from, less and less as candles go by, so it's calculated from the **2000 candles** before `start`: by then it has forgotten more than 99.98% of its starting point, and matches the one on a chart with more history. When OANDA has fewer, as in its first years, it uses those it has; with fewer than 200, the cells are empty. The closes are mid prices.
+
+On the two journals with SMA comments, trades tagged `support_sma` had the SMMA a median 25 pips away, 90% of them on the SL side, and `sma_hit_the_candle` a median 13 pips; the trades with no SMA tag, 164 pips.
+
+`--smma-timeframe D` (`smma_timeframe="D"` in Python) takes the SMMA on another timeframe. `--no-smma` (`smma=False`) leaves the columns out, and `run_journal(..., smma=SMMAParams(...))` uses other settings. The candles come in the same bulk downloads as the rest.
+
+In Python, `smma` in `forex.smma` calculates the SMMA of any list of numbers, and `smma_distance` its distance from a trade:
+
+```python
+from forex.api.oanda.connect import Connect
+from forex.smma import smma_distance
+
+clist = Connect(instrument="GBP_AUD", granularity="H12").query(
+    "2015-06-01T21:00:00", "2018-10-11T09:00:00")
+d = smma_distance(clist.candles, "short", "GBP_AUD")
+print(round(d.smma, 5), d.price, d.pips)
+```
+```
+1.77991 1.85793 780.2
+```
+
+For the short of 11 October 2018, after GBP/AUD's rally, the SMMA was 780 pips below the price: on the short's TP side. These 1744 candles give 0.2 pips more than the 2000 that `forex-journal` uses.
 
 ### Reversal after the SL
 

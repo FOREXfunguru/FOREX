@@ -41,11 +41,12 @@ from forex.divergence import RSI_WARMUP, DivergenceParams, detect_divergence
 from forex.indecision import ICParams, find_ic
 from forex.params import clist_params, tjournal_params, trade_management_params
 from forex.reversal import ReversalParams, find_reversal
+from forex.smma import SMMAParams, smma_distance
 from forex.trading_journal.open_trade import (AwareTrade, BreakEvenTrade,
                                               FixedTrade, TrackingAwareTrade,
                                               TrackingTrade, UnawareTrade)
 from forex.trading_journal.trade_utils import check_candle_overlap
-from forex.utils import try_parsing_date
+from forex.utils import pip_location, try_parsing_date
 
 j_logger = logging.getLogger(__name__)
 
@@ -112,6 +113,12 @@ BOUNCE_TIME_FORMAT = "%d/%m/%Y %H:%M"
 # candle, in the journal's time zone
 BREAK_COLUMNS = [f"days_since_break{DIVERGENCE_SUFFIX}",
                  f"break_time{DIVERGENCE_SUFFIX}"]
+
+# Columns added by run_journal with smma=True: the smoothed moving average
+# of the closes at the trade's start (see forex.smma), and how far it is from
+# the price then, in pips: positive on the TP side, negative on the SL side
+SMMA_COLUMNS = [f"smma{DIVERGENCE_SUFFIX}",
+                f"smma_distance{DIVERGENCE_SUFFIX}"]
 
 # Columns added by run_journal with reversal=True, for trades that hit their
 # SL: how far, in pips, the price went past the trade's swing before turning
@@ -692,12 +699,15 @@ def _prefetch(df: pd.DataFrame, fetcher: CandleFetcher, strategy: str,
               bounces: Optional[BounceParams] = None,
               bounces_timeframe: Optional[str] = None,
               breaks: Optional[BreakParams] = None,
-              breaks_timeframe: str = "D") -> None:
+              breaks_timeframe: str = "D",
+              smma: Optional[SMMAParams] = None,
+              smma_timeframe: Optional[str] = None) -> None:
     """Download every pair and timeframe the journal needs, merging the
     ranges of trades that are close in time into one download. With
-    'divergence', 'ic', 'bounces' or 'breaks', also the candles before each
-    start that detecting them needs; bounces on 'bounces_timeframe', or the
-    trade's own, and breaks on 'breaks_timeframe'."""
+    'divergence', 'ic', 'bounces', 'breaks' or 'smma', also the candles
+    before each start that detecting them needs; bounces on
+    'bounces_timeframe', or the trade's own, breaks on 'breaks_timeframe',
+    and the SMMA on 'smma_timeframe', or the trade's own."""
     needed: Dict[Tuple[str, str], List[Tuple[datetime, datetime]]] = {}
     for _, row in df.iterrows():
         window = _window(_utc_start(row), row["timeframe"], expires, max_candles)
@@ -720,6 +730,10 @@ def _prefetch(df: pd.DataFrame, fetcher: CandleFetcher, strategy: str,
         if breaks is not None and _row_sr(row) is not None:
             needed.setdefault((row["pair"], breaks_timeframe), []).append(
                 _breaks_window(_utc_start(row), breaks))
+        if smma is not None:
+            tf = smma_timeframe or row["timeframe"]
+            needed.setdefault((row["pair"], tf), []).append(
+                _smma_window(_utc_start(row), tf, smma))
     _fetch_windows(needed, fetcher)
 
 
@@ -925,6 +939,35 @@ def breaks_at(row, fetcher: CandleFetcher, timeframe: str = "D",
     return (start - found.last.time).days, from_utc(found.last.time, zone)
 
 
+# The smoothed moving average at the start
+
+def _smma_window(start: datetime, timeframe: str,
+                 params: SMMAParams) -> Tuple[datetime, datetime]:
+    """Time range of the candles the SMMA is calculated from, doubled to
+    allow for weekends and holidays"""
+    period = candle_period(timeframe)
+    return start - period * (params.candles + 1) * 2, start
+
+
+def smma_at(row, fetcher: CandleFetcher, timeframe: str,
+            params: Optional[SMMAParams] = None) -> Tuple[Optional[float],
+                                                          Optional[float]]:
+    """The SMMA of the closes on 'timeframe' at a loaded journal row's
+    start, from the last 'candles' candles completed before it (see
+    forex.smma): its value, with one more decimal than a pip, and how far
+    it is from the last close, in pips, positive on the TP side. (None,
+    None) if there are fewer than 'length' candles."""
+    params = params or SMMAParams()
+    start, period = _utc_start(row), candle_period(timeframe)
+    w_start, w_end = _smma_window(start, timeframe, params)
+    done = [c for c in fetcher.candles(row["pair"], timeframe, w_start, w_end).candles
+            if c.time + period <= start]
+    found = smma_distance(done[-params.candles:], row["type"], row["pair"], params)
+    if found is None:
+        return None, None
+    return round(found.smma, 1 - pip_location(row["pair"])), found.pips
+
+
 def cong_at(row, fetcher: CandleFetcher, end: datetime,
             ic_params: Optional[ICParams] = None,
             params: Optional[CongestionParams] = None,
@@ -1087,6 +1130,8 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                 bounces_timeframe: Optional[str] = None,
                 breaks: Union[bool, BreakParams] = True,
                 breaks_timeframe: str = "D",
+                smma: Union[bool, SMMAParams] = True,
+                smma_timeframe: Optional[str] = None,
                 reversal: Union[bool, ReversalParams] = True) -> pd.DataFrame:
     """Replay every trade in a journal against OANDA prices.
 
@@ -1141,6 +1186,12 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                 them out.
         breaks_timeframe: the timeframe breaks are looked for on (default
                           "D")
+        smma: add SMMA_COLUMNS, the smoothed moving average of the closes at
+              each trade's start and its distance from the price (see
+              forex.smma), with the default settings or those of an
+              SMMAParams given here. False leaves them out.
+        smma_timeframe: the timeframe of the SMMA, e.g. "D"; by default each
+                        trade's own
         reversal: add REVERSAL_COLUMNS: for each trade that hit its SL,
                   whether the price then reversed and hit the TP (see
                   forex.reversal), with the default settings or those of a
@@ -1188,6 +1239,14 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                                    there's none in OANDA's history
             break_time_calc        open time of the break's last candle
         Both are empty without an SR, or with no candles before the start.
+        and, with 'smma', SMMA_COLUMNS:
+            smma_calc              the SMMA 200 of the closes, at the last
+                                   candle completed before the start
+            smma_distance_calc     its distance from that candle's close, in
+                                   pips: positive on the TP side (above the
+                                   price for a long, below it for a short),
+                                   negative on the SL side
+        Both are empty with fewer than 200 candles before the start.
         and, with 'reversal', REVERSAL_COLUMNS, for trades that hit their SL:
             reversed_calc      pips the price went past the trade's swing
                                (the highest high, for a short, of the 5
@@ -1236,6 +1295,10 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
         break_params = breaks
     else:
         break_params = BreakParams() if breaks else None
+    if isinstance(smma, SMMAParams):
+        smma_params = smma
+    else:
+        smma_params = SMMAParams() if smma else None
     if isinstance(reversal, ReversalParams):
         reversal_params = reversal
     else:
@@ -1243,13 +1306,15 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
     if bounces_timeframe is not None:
         candle_period(bounces_timeframe)        # rejects unknown timeframes
     candle_period(breaks_timeframe)             # rejects unknown timeframes
+    if smma_timeframe is not None:
+        candle_period(smma_timeframe)
     # the congestion window starts at the IC, which needs its candles
     find_ic_with = ic_params or ICParams()
     try:
         _prefetch(df, fetcher, strategy, expires, max_candles, div_params,
                   find_ic_with if (ic_params or cong_params) else None,
                   bounce_params, bounces_timeframe, break_params,
-                  breaks_timeframe)
+                  breaks_timeframe, smma_params, smma_timeframe)
         rows = [run_trade(row, fetcher, strategy, expires, max_candles, zone,
                           prices)
                 for _, row in df.iterrows()]
@@ -1282,6 +1347,12 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                  row[BREAK_COLUMNS[1]]) = breaks_at(journal_row, fetcher,
                                                     breaks_timeframe,
                                                     break_params, zone)
+        if smma_params is not None:
+            for row, (_, journal_row) in zip(rows, df.iterrows()):
+                tf = smma_timeframe or journal_row["timeframe"]
+                (row[SMMA_COLUMNS[0]],
+                 row[SMMA_COLUMNS[1]]) = smma_at(journal_row, fetcher, tf,
+                                                 smma_params)
         if reversal_params is not None:
             # the SL hits are known now: download what comes after them
             _prefetch_reversals(df, rows, fetcher, reversal_params)
@@ -1312,6 +1383,7 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
              + ([CONG_COLUMN] if cong_params is not None else [])
              + (BOUNCES_COLUMNS if bounce_params is not None else [])
              + (BREAK_COLUMNS if break_params is not None else [])
+             + (SMMA_COLUMNS if smma_params is not None else [])
              + (REVERSAL_COLUMNS if reversal_params is not None else []))
     computed = pd.DataFrame(rows, index=df.index, columns=added)
     for col in added:
@@ -1457,6 +1529,14 @@ def main(argv=None) -> int:
     parser.add_argument("--breaks-timeframe", metavar="TF", default="D",
                         help="timeframe to look for breaks on (default: "
                              "%(default)s)")
+    parser.add_argument("--no-smma", action="store_true",
+                        help="don't add the smma_calc and smma_distance_calc "
+                             "columns (the SMMA 200 of the closes at each "
+                             "trade's start, and its distance from the price "
+                             "in pips)")
+    parser.add_argument("--smma-timeframe", metavar="TF",
+                        help="timeframe of the SMMA, e.g. D (default: each "
+                             "trade's own)")
     parser.add_argument("--no-reversal", action="store_true",
                         help="don't add the reversed_calc and "
                              "reversed_time_calc columns (whether each trade "
@@ -1528,6 +1608,8 @@ def _main(args) -> int:
                               bounces_timeframe=args.bounces_timeframe,
                               breaks=not args.no_breaks,
                               breaks_timeframe=args.breaks_timeframe,
+                              smma=not args.no_smma,
+                              smma_timeframe=args.smma_timeframe,
                               reversal=not args.no_reversal)
     except (JournalError, OandaAuthError, OandaAPIError, FileNotFoundError,
             requests.exceptions.ConnectionError) as err:
