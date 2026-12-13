@@ -34,6 +34,7 @@ import requests
 
 from forex.api.oanda.connect import Connect, OandaAPIError, OandaAuthError
 from forex.bounces import BounceParams, find_bounces
+from forex.breaks import BreakParams, find_last_break
 from forex.candle import Candle, CandleList
 from forex.congestion import CongestionParams, congestion_after
 from forex.divergence import RSI_WARMUP, DivergenceParams, detect_divergence
@@ -104,6 +105,13 @@ CONG_COLUMN = f"cong_start{DIVERGENCE_SUFFIX}"
 BOUNCES_COLUMNS = [f"bounces{DIVERGENCE_SUFFIX}",
                    f"bounces_times{DIVERGENCE_SUFFIX}"]
 BOUNCE_TIME_FORMAT = "%d/%m/%Y %H:%M"
+
+# Columns added by run_journal with breaks=True: the days from the last clear
+# break of the trade's S/R level (see forex.breaks) to its start, or
+# BreakParams.never if there's none; and the open time of the break's last
+# candle, in the journal's time zone
+BREAK_COLUMNS = [f"days_since_break{DIVERGENCE_SUFFIX}",
+                 f"break_time{DIVERGENCE_SUFFIX}"]
 
 # Columns added by run_journal with reversal=True, for trades that hit their
 # SL: how far, in pips, the price went past the trade's swing before turning
@@ -682,12 +690,14 @@ def _prefetch(df: pd.DataFrame, fetcher: CandleFetcher, strategy: str,
               divergence: Optional[DivergenceParams] = None,
               ic: Optional[ICParams] = None,
               bounces: Optional[BounceParams] = None,
-              bounces_timeframe: Optional[str] = None) -> None:
+              bounces_timeframe: Optional[str] = None,
+              breaks: Optional[BreakParams] = None,
+              breaks_timeframe: str = "D") -> None:
     """Download every pair and timeframe the journal needs, merging the
     ranges of trades that are close in time into one download. With
-    'divergence', 'ic' or 'bounces', also the candles before each start that
-    detecting them needs; bounces on 'bounces_timeframe', or the trade's
-    own."""
+    'divergence', 'ic', 'bounces' or 'breaks', also the candles before each
+    start that detecting them needs; bounces on 'bounces_timeframe', or the
+    trade's own, and breaks on 'breaks_timeframe'."""
     needed: Dict[Tuple[str, str], List[Tuple[datetime, datetime]]] = {}
     for _, row in df.iterrows():
         window = _window(_utc_start(row), row["timeframe"], expires, max_candles)
@@ -707,6 +717,9 @@ def _prefetch(df: pd.DataFrame, fetcher: CandleFetcher, strategy: str,
             tf = bounces_timeframe or row["timeframe"]
             needed.setdefault((row["pair"], tf), []).append(
                 _bounces_window(_utc_start(row), tf, bounces))
+        if breaks is not None and _row_sr(row) is not None:
+            needed.setdefault((row["pair"], breaks_timeframe), []).append(
+                _breaks_window(_utc_start(row), breaks))
     _fetch_windows(needed, fetcher)
 
 
@@ -879,6 +892,39 @@ def bounces_at(row, fetcher: CandleFetcher, timeframe: str,
     return len(found), times
 
 
+# The last clear break of the S/R level before the start
+
+def _breaks_window(start: datetime,
+                   params: BreakParams) -> Tuple[datetime, datetime]:
+    """Time range of the candles a break is looked for in"""
+    return start - timedelta(days=params.lookback_days), start
+
+
+def breaks_at(row, fetcher: CandleFetcher, timeframe: str = "D",
+              params: Optional[BreakParams] = None,
+              zone: ZoneInfo = ZoneInfo("UTC")) -> Tuple[Optional[int],
+                                                         Optional[datetime]]:
+    """The last clear break of a loaded journal row's SR before its start,
+    on 'timeframe' (see forex.breaks): the days from the open time of its
+    last candle to the start, and that open time in 'zone'.
+    (params.never, None) if there's no break in the lookback; (None, None)
+    if the row has no SR or there are no candles before the start."""
+    params = params or BreakParams()
+    sr = _row_sr(row)
+    if sr is None:
+        return None, None
+    start, period = _utc_start(row), candle_period(timeframe)
+    w_start, w_end = _breaks_window(start, params)
+    done = [c for c in fetcher.candles(row["pair"], timeframe, w_start, w_end).candles
+            if c.time + period <= start]
+    if not done:
+        return None, None
+    found = find_last_break(done, sr, row["type"], row["pair"], params)
+    if found is None:
+        return params.never, None
+    return (start - found.last.time).days, from_utc(found.last.time, zone)
+
+
 def cong_at(row, fetcher: CandleFetcher, end: datetime,
             ic_params: Optional[ICParams] = None,
             params: Optional[CongestionParams] = None,
@@ -1039,6 +1085,8 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                 cong: Union[bool, CongestionParams] = True,
                 bounces: Union[bool, BounceParams] = True,
                 bounces_timeframe: Optional[str] = None,
+                breaks: Union[bool, BreakParams] = True,
+                breaks_timeframe: str = "D",
                 reversal: Union[bool, ReversalParams] = True) -> pd.DataFrame:
     """Replay every trade in a journal against OANDA prices.
 
@@ -1087,6 +1135,12 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                  those of a BounceParams given here. False leaves them out.
         bounces_timeframe: the timeframe bounces are counted on, e.g. "D";
                            by default each trade's own
+        breaks: add BREAK_COLUMNS, the last clear break of each trade's SR
+                before its start (see forex.breaks), with the default
+                settings or those of a BreakParams given here. False leaves
+                them out.
+        breaks_timeframe: the timeframe breaks are looked for on (default
+                          "D")
         reversal: add REVERSAL_COLUMNS: for each trade that hit its SL,
                   whether the price then reversed and hit the TP (see
                   forex.reversal), with the default settings or those of a
@@ -1126,6 +1180,14 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                                short, support for a long
             bounces_times_calc their turning points, "; "-separated
         Both are empty without an SR, or with too few candles.
+        and, with 'breaks', BREAK_COLUMNS:
+            days_since_break_calc  days from the last clear break of the SR
+                                   to the start: 3 daily closes in a row
+                                   beyond SR +- 10 pips, above it for a
+                                   short, below it for a long; 10000 if
+                                   there's none in OANDA's history
+            break_time_calc        open time of the break's last candle
+        Both are empty without an SR, or with no candles before the start.
         and, with 'reversal', REVERSAL_COLUMNS, for trades that hit their SL:
             reversed_calc      pips the price went past the trade's swing
                                (the highest high, for a short, of the 5
@@ -1170,18 +1232,24 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
         bounce_params = bounces
     else:
         bounce_params = BounceParams() if bounces else None
+    if isinstance(breaks, BreakParams):
+        break_params = breaks
+    else:
+        break_params = BreakParams() if breaks else None
     if isinstance(reversal, ReversalParams):
         reversal_params = reversal
     else:
         reversal_params = ReversalParams() if reversal else None
     if bounces_timeframe is not None:
         candle_period(bounces_timeframe)        # rejects unknown timeframes
+    candle_period(breaks_timeframe)             # rejects unknown timeframes
     # the congestion window starts at the IC, which needs its candles
     find_ic_with = ic_params or ICParams()
     try:
         _prefetch(df, fetcher, strategy, expires, max_candles, div_params,
                   find_ic_with if (ic_params or cong_params) else None,
-                  bounce_params, bounces_timeframe)
+                  bounce_params, bounces_timeframe, break_params,
+                  breaks_timeframe)
         rows = [run_trade(row, fetcher, strategy, expires, max_candles, zone,
                           prices)
                 for _, row in df.iterrows()]
@@ -1208,6 +1276,12 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                 (row[BOUNCES_COLUMNS[0]],
                  row[BOUNCES_COLUMNS[1]]) = bounces_at(journal_row, fetcher, tf,
                                                        bounce_params, zone)
+        if break_params is not None:
+            for row, (_, journal_row) in zip(rows, df.iterrows()):
+                (row[BREAK_COLUMNS[0]],
+                 row[BREAK_COLUMNS[1]]) = breaks_at(journal_row, fetcher,
+                                                    breaks_timeframe,
+                                                    break_params, zone)
         if reversal_params is not None:
             # the SL hits are known now: download what comes after them
             _prefetch_reversals(df, rows, fetcher, reversal_params)
@@ -1237,12 +1311,16 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
              + ([IC_COLUMN] if ic_params is not None else [])
              + ([CONG_COLUMN] if cong_params is not None else [])
              + (BOUNCES_COLUMNS if bounce_params is not None else [])
+             + (BREAK_COLUMNS if break_params is not None else [])
              + (REVERSAL_COLUMNS if reversal_params is not None else []))
     computed = pd.DataFrame(rows, index=df.index, columns=added)
     for col in added:
         results[col] = computed[col]
     results["pips"] = pd.to_numeric(results["pips"])
     results["exit_price"] = pd.to_numeric(results["exit_price"])
+    if break_params is not None:
+        # whole days, written as such even when some trades have none
+        results[BREAK_COLUMNS[0]] = results[BREAK_COLUMNS[0]].astype("Int64")
     results.attrs["timezone"] = zone.key
     results.attrs["prices"] = prices
     j_logger.info(f"Ran {len(results)} trades with {fetcher.requests} API requests")
@@ -1372,6 +1450,13 @@ def main(argv=None) -> int:
     parser.add_argument("--bounces-timeframe", metavar="TF",
                         help="timeframe to count bounces on, e.g. D "
                              "(default: each trade's own)")
+    parser.add_argument("--no-breaks", action="store_true",
+                        help="don't add the days_since_break_calc and "
+                             "break_time_calc columns (the last clear break "
+                             "of each trade's SR before its start)")
+    parser.add_argument("--breaks-timeframe", metavar="TF", default="D",
+                        help="timeframe to look for breaks on (default: "
+                             "%(default)s)")
     parser.add_argument("--no-reversal", action="store_true",
                         help="don't add the reversed_calc and "
                              "reversed_time_calc columns (whether each trade "
@@ -1441,6 +1526,8 @@ def _main(args) -> int:
                               ic=not args.no_ic, cong=not args.no_cong,
                               bounces=not args.no_bounces,
                               bounces_timeframe=args.bounces_timeframe,
+                              breaks=not args.no_breaks,
+                              breaks_timeframe=args.breaks_timeframe,
                               reversal=not args.no_reversal)
     except (JournalError, OandaAuthError, OandaAPIError, FileNotFoundError,
             requests.exceptions.ConnectionError) as err:

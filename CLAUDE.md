@@ -22,6 +22,7 @@ A Python library for working with forex price data from the OANDA v3 REST API. I
 | `src/forex/indecision.py` | `find_ic`, `ICParams`: the indecision candle (IC) at a trade's start, a doji or reversal candle at its S/R level |
 | `src/forex/congestion.py` | `in_control`, `congestion_after`, `CongestionParams`: the congestion window after the IC |
 | `src/forex/bounces.py` | `find_bounces`, `BounceParams`: bounces off a trade's S/R level before its start |
+| `src/forex/breaks.py` | `find_last_break`, `BreakParams`: the last clear break of a trade's S/R level before its start, used by `journal_runner` for the days since it broke |
 | `src/forex/reversal.py` | `find_reversal`, `ReversalParams`: whether a trade that hit its SL then reversed and hit its TP, used by `journal_runner` |
 | `src/forex/divergence.py` | `detect_divergence`, `DivergenceParams`: regular RSI divergence at a trade's start, used by `journal_runner` |
 | `src/forex/pivot.py` | `Pivot`, `PivotList` (pivot detection, merging) |

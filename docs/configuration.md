@@ -131,6 +131,17 @@ The settings of `find_bounces` (see [Bounces off the S/R level](trading-journal.
 | `atr_candles` | `14` | candles the ATR is averaged over |
 | `lookback` | `1000` | candles before a trade's start that `forex-journal` counts bounces in; `find_bounces` itself uses all the candles it's given |
 
+## `BreakParams`: days since the level broke
+
+The settings of `find_last_break` (see [Days since the level broke](trading-journal.md#days-since-the-level-broke)), in `forex/breaks.py`. You pass an instance: `run_journal("trades.csv", breaks=BreakParams(min_candles=4))`.
+
+| Name | Default | Used for |
+|---|---|---|
+| `sr_pips` | `10` | half-width of the level's area, in pips |
+| `min_candles` | `3` | a clear break is at least this many closes in a row beyond the far side of the area |
+| `lookback_days` | `10000` | days before a trade's start that `forex-journal` looks for a break in: more than OANDA's history; `find_last_break` itself uses all the candles it's given |
+| `never` | `10000` | the days `forex-journal` gives when there's no break in that time |
+
 ## `ReversalParams`: reversal after the SL
 
 The settings of `find_reversal` (see [Reversal after the SL](trading-journal.md#reversal-after-the-sl)), in `forex/reversal.py`. You pass an instance: `run_journal("trades.csv", reversal=ReversalParams(max_candles=30))`.

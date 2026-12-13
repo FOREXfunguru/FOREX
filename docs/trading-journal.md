@@ -145,6 +145,8 @@ The results file is your journal, with `id` and `pair` as its first two columns,
 | `bounces_calc` | number of [bounces off the trade's `SR`](#bounces-off-the-sr-level) in the 1000 candles before `start`: resistance bounces for a short, support bounces for a long |
 | `bounces_times_calc` | their turning points, in the journal's time zone, separated by `; ` |
 | `cong_start_calc` | number of candles in the [congestion window](#congestion-after-the-ic) right after the IC, where the trade's side isn't in control; 0 if fewer than 3 |
+| `days_since_break_calc` | days since the [last clear break of the trade's `SR`](#days-since-the-level-broke): 3 daily closes in a row beyond it, above it for a short, below it for a long; 10000 if there's none in OANDA's history |
+| `break_time_calc` | open time of the break's last daily candle, in the journal's time zone |
 | `reversed_calc` | for a trade that hit its SL, whether the price then [reversed and hit the TP](#reversal-after-the-sl): how far it went past the trade's swing before turning, in pips, or `False`; empty for other trades |
 | `reversed_time_calc` | open time of the candle where it turned, in the journal's time zone |
 
@@ -255,6 +257,37 @@ for b in find_bounces(clist.candles, 1.54123, "long", "EUR_AUD"):
 ```
 
 Three support bounces off 1.54123 before the long of December 2018. Each `Bounce` also has its `first_touch` candle, and the `atr` it was judged with.
+
+### Days since the level broke
+
+`days_since_break_calc` tells how long the trade's level (`SR`) has held: the days since the price last broke it clearly. A short sells at resistance, which breaks when the price closes above it; a long buys at support, which breaks when the price closes below it.
+
+The level's area is `SR` ± 10 pips, and a break is clear when **3 daily closes in a row** are beyond the far side of the area (above it, for a short). The price closing beyond it for a day or two and coming back, or wicks through it, don't count. The days run from the open of the break's last candle, the last close beyond the area, to `start`, and `break_time_calc` gives that open time. If the price is still beyond the level when the trade starts, that's the last completed candle.
+
+The break is looked for on daily closes (mid prices), back to the start of OANDA's history: May 2002 for the major pairs, mid-2004 for most others. If there's none, the price hasn't closed clearly beyond the level since then, and `days_since_break_calc` is **10000**, with `break_time_calc` empty.
+
+The defaults agree with 109 of 150 trades whose "days since price broke" was measured by hand, to within 5 days or 10% (counting 10000 and more as no break). Of the other 41, 14 were marked as never broken, though the price had closed clearly beyond the level before, 11 to 18 years before for half of them. In the rest, one count took in a break that the other passed over, or the two differ by a little more than 10%.
+
+The cells are empty when the trade has no `SR`. `--breaks-timeframe H8` (`breaks_timeframe="H8"` in Python) looks for breaks on another timeframe, still counting the days. `--no-breaks` (`breaks=False`) leaves the columns out, and `run_journal(..., breaks=BreakParams(...))` uses other settings. The daily candles come in the same bulk downloads as the rest, one or two more requests per pair.
+
+In Python, `find_last_break` in `forex.breaks` finds the break in any candles you give it:
+
+```python
+from forex.api.oanda.connect import Connect
+from forex.breaks import find_last_break
+
+clist = Connect(instrument="GBP_AUD", granularity="D").query(
+    "2010-01-01T22:00:00", "2018-10-10T21:00:00")
+b = find_last_break(clist.candles, 1.87074, "short", "GBP_AUD")
+print(b.first.time, b.first.c)
+print(b.last.time, b.last.c)
+```
+```
+2016-04-24 21:00:00 1.87721
+2016-06-22 21:00:00 1.95307
+```
+
+Before the short of October 2018, GBP/AUD last closed above 1.87074 from April 2016 to the day of the Brexit vote, the daily candle that opened on 22 June 2016 at 21:00 UTC. It returns `None` when there's no break in the candles. Times are UTC.
 
 ### Reversal after the SL
 
