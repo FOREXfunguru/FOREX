@@ -142,6 +142,15 @@ The settings of `find_last_break` (see [Days since the level broke](trading-jour
 | `lookback_days` | `10000` | days before a trade's start that `forex-journal` looks for a break in: more than OANDA's history; `find_last_break` itself uses all the candles it's given |
 | `never` | `10000` | the days `forex-journal` gives when there's no break in that time |
 
+## `SMMAParams`: SMMA at the start
+
+The settings of `smma_distance` (see [SMMA at the start](trading-journal.md#smma-at-the-start)), in `forex/smma.py`. You pass an instance: `run_journal("trades.csv", smma=SMMAParams(length=50))`.
+
+| Name | Default | Used for |
+|---|---|---|
+| `length` | `200` | closes the SMMA is averaged over |
+| `candles` | `2000` | completed candles before a trade's start that `forex-journal` calculates the SMMA from, enough for its starting point not to matter; `smma_distance` itself uses all the candles it's given |
+
 ## `ReversalParams`: reversal after the SL
 
 The settings of `find_reversal` (see [Reversal after the SL](trading-journal.md#reversal-after-the-sl)), in `forex/reversal.py`. You pass an instance: `run_journal("trades.csv", reversal=ReversalParams(max_candles=30))`.

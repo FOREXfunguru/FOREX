@@ -366,12 +366,13 @@ def test_results_written(sample_csv, tmp_path, suffix):
     read = pd.read_csv if suffix == ".csv" else pd.read_excel
     # as written: pandas would read a lone boolean as 0.0 in a float column
     written = read(output, dtype={runner.REVERSAL_COLUMNS[0]: object})
-    assert list(written.columns[-17:]) == (runner.RESULT_COLUMNS
+    assert list(written.columns[-19:]) == (runner.RESULT_COLUMNS
                                            + runner.DIVERGENCE_COLUMNS
                                            + [runner.IC_COLUMN,
                                               runner.CONG_COLUMN]
                                            + runner.BOUNCES_COLUMNS
                                            + runner.BREAK_COLUMNS
+                                           + runner.SMMA_COLUMNS
                                            + runner.REVERSAL_COLUMNS)
     assert written["exit_reason"].tolist() == ["TP", "TP", "TP", "SL"]
     # on the trade's timeframe (H12 for the first trade, D for the others)
@@ -399,6 +400,13 @@ def test_results_written(sample_csv, tmp_path, suffix):
         "%Y-%m-%d %H:%M").fillna("").tolist() == ["2016-06-22 21:00",
                                                   "2018-06-05 21:00",
                                                   "2008-10-20 21:00", ""]
+    # the SMMA 200 at each start, on the trade's own timeframe, and its
+    # distance from the price: NZD_USD had crashed below it, which puts it
+    # far on the short's SL side
+    assert written[runner.SMMA_COLUMNS[0]].tolist() == [1.77989, 1.55379,
+                                                        0.72183, 101.567]
+    assert written[runner.SMMA_COLUMNS[1]].tolist() == [780.4, 107.5, -1355.8,
+                                                        418.5]
     # only the CAD_JPY short hit its SL, and the price didn't reverse to its TP
     reversed_ = written[runner.REVERSAL_COLUMNS[0]]
     # FALSE in Excel, False in a .csv file
@@ -1118,15 +1126,16 @@ def test_prices_validation(tmp_path):
 
 def test_sample_journal_bidask(sample_csv, tmp_path, capsys):
     output = tmp_path / "out.csv"
-    # without divergence, the IC, congestion, bounces and breaks, which use
-    # mid prices only
+    # without divergence, the IC, congestion, bounces, breaks and the SMMA,
+    # which use mid prices only
     assert main([str(sample_csv), "-o", str(output), "--prices", "bidask",
                  "--no-divergence", "--no-ic", "--no-cong", "--no-bounces",
-                 "--no-breaks"]) == 0
+                 "--no-breaks", "--no-smma"]) == 0
     assert "prices are bid/ask" in capsys.readouterr().out
     results = pd.read_csv(output)
     assert results["exit_reason"].tolist() == ["TP", "TP", "TP", "SL"]
     assert not set(runner.BREAK_COLUMNS) & set(results.columns)
+    assert not set(runner.SMMA_COLUMNS) & set(results.columns)
 
 
 # RSI divergence at the start
@@ -1175,7 +1184,7 @@ def divergence_fetcher():
 def test_divergence_columns(tmp_path):
     fetcher = divergence_fetcher()
     results = divergence_journal(tmp_path, fetcher).set_index("id")
-    assert list(results.columns[-10:-8]) == runner.DIVERGENCE_COLUMNS
+    assert list(results.columns[-12:-10]) == runner.DIVERGENCE_COLUMNS
     got = {i: tuple(None if pd.isna(v) else v for v in row)
            for i, row in results[runner.DIVERGENCE_COLUMNS].iterrows()}
     assert got == {"short": ("Y", "N"),     # bearish divergence on H8 only
@@ -1209,10 +1218,11 @@ def test_no_divergence(tmp_path, monkeypatch):
     monkeypatch.setattr(runner.Connect, "query", fail)
     results = divergence_journal(tmp_path, fetcher, divergence=False)
     assert not set(runner.DIVERGENCE_COLUMNS) & set(results.columns)
-    assert list(results.columns[-15:]) == (runner.RESULT_COLUMNS
+    assert list(results.columns[-17:]) == (runner.RESULT_COLUMNS
                                            + [runner.IC_COLUMN, runner.CONG_COLUMN]
                                            + runner.BOUNCES_COLUMNS
                                            + runner.BREAK_COLUMNS
+                                           + runner.SMMA_COLUMNS
                                            + runner.REVERSAL_COLUMNS)
 
 
@@ -1516,6 +1526,65 @@ def test_break_days_written_as_whole_numbers(tmp_path):
 def test_no_breaks(tmp_path):
     r = break_journal(tmp_path, offline_fetcher(break_candles()), breaks=False)
     assert not set(runner.BREAK_COLUMNS) & set(r.index)
+
+
+# The SMMA at the start
+
+# 200 daily AUD_USD closes at 0.7000, then 5 at 0.6900 up to START. The
+# SMMA 200 is then 0.7000 - 0.0100 * (1 - (199 / 200) ** 5) = 0.69975:
+# 97.5 pips above the last close.
+SMMA_CLOSES = [0.7000] * 200 + [0.6900] * 5
+
+
+def smma_candles(closes=SMMA_CLOSES, granularity="D", step=dt.timedelta(days=1)):
+    after = [0.6900] * 10
+    return candles([(c, c + 0.0005, c - 0.0005, c) for c in closes + after],
+                   start=START - step * len(closes), step=step,
+                   granularity=granularity)
+
+
+def smma_journal(tmp_path, fetcher, body=LONG, **kwargs):
+    return run_rows(tmp_path, body, fetcher, divergence=False, ic=False,
+                    cong=False, bounces=False, breaks=False, reversal=False,
+                    **kwargs).iloc[0]
+
+
+def test_smma_columns(tmp_path):
+    fetcher = offline_fetcher(smma_candles())
+    r = smma_journal(tmp_path, fetcher)
+    assert r[runner.SMMA_COLUMNS[0]] == 0.69975
+    # above the price: the TP side of a long
+    assert r[runner.SMMA_COLUMNS[1]] == 97.5
+    # and the SL side of a short
+    short = LONG.replace("long,0.7100,0.6900,0.7300", "short,0.6800,0.7000,0.6600")
+    assert smma_journal(tmp_path, fetcher, short)[runner.SMMA_COLUMNS[1]] == -97.5
+
+
+def test_smma_with_too_few_candles(tmp_path):
+    r = smma_journal(tmp_path, offline_fetcher(smma_candles(SMMA_CLOSES[6:])))
+    assert pd.isna(r[runner.SMMA_COLUMNS[0]]) and pd.isna(r[runner.SMMA_COLUMNS[1]])
+
+
+def test_smma_settings_and_no_smma(tmp_path):
+    from forex.smma import SMMAParams
+
+    fetcher = offline_fetcher(smma_candles())
+    # over the last 3 closes: the price itself
+    r = smma_journal(tmp_path, fetcher, smma=SMMAParams(length=3, candles=3))
+    assert (r[runner.SMMA_COLUMNS[0]], r[runner.SMMA_COLUMNS[1]]) == (0.69, 0.0)
+    r = smma_journal(tmp_path, fetcher, smma=False)
+    assert not set(runner.SMMA_COLUMNS) & set(r.index)
+
+
+def test_smma_on_another_timeframe(tmp_path):
+    # the same closes on H8 candles, and only 10 on the trade's daily chart
+    h8 = smma_candles(granularity="H8", step=dt.timedelta(hours=8))
+    fetcher = offline_fetcher(h8, smma_candles(SMMA_CLOSES[-10:]))
+    assert pd.isna(smma_journal(tmp_path, fetcher)[runner.SMMA_COLUMNS[1]])
+    r = smma_journal(tmp_path, fetcher, smma_timeframe="H8")
+    assert r[runner.SMMA_COLUMNS[1]] == 97.5
+    with pytest.raises(ValueError, match="Unsupported timeframe"):
+        smma_journal(tmp_path, fetcher, smma_timeframe="W")
 
 
 # Reversal after the SL
