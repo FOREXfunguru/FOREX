@@ -183,17 +183,19 @@ def candles(rows, start=START, step=dt.timedelta(days=1), granularity="D"):
 def offline_fetcher(*clists):
     """A fetcher that already holds 'clists' and won't call the API. Pairs
     given no 1-minute candles get none, so whole candles are used; pairs
-    given no daily candles get none, so there's no daily divergence."""
+    given no daily candles get none, so there's no daily divergence and no
+    break of the SR. The candles cover 1970 to 2030: breaks are looked for
+    10000 days back."""
     fetcher = CandleFetcher()
     for clist in clists:
-        fetcher.add(clist, start=dt.datetime(2000, 1, 1),
+        fetcher.add(clist, start=dt.datetime(1970, 1, 1),
                     end=dt.datetime(2030, 1, 1))
     for pair in {c.instrument for c in clists}:
         for granularity in ("M1", "D"):
             if not any(c.instrument == pair and c.granularity == granularity
                        for c in clists):
                 fetcher.add(CandleList(instrument=pair, granularity=granularity),
-                            start=dt.datetime(2000, 1, 1),
+                            start=dt.datetime(1970, 1, 1),
                             end=dt.datetime(2030, 1, 1))
     return fetcher
 
@@ -339,11 +341,13 @@ def test_sample_journal(sample_csv, strategy, expected):
     results = run_journal(sample_csv, strategy=strategy, fetcher=fetcher)
     assert list(zip(results["exit_reason"], results["pips"])) == expected
     # 4 trades on 4 pairs: 1 request per pair and timeframe, including the
-    # daily candles for the H12 trade's divergence, plus 1 per trade for the
-    # 1-minute candles of its entry candle, and 1 per trade that hit its SL
-    # for the candles after it, to tell whether it reversed
+    # daily candles for the H12 trade's divergence and for each trade's
+    # breaks, plus 1 more for EUR_AUD's, as 4500 daily candles from the
+    # start of its history in 2004 end before its trade; 1 per trade for
+    # the 1-minute candles of its entry candle, and 1 per trade that hit its
+    # SL for the candles after it, to tell whether it reversed
     sl_trades = sum(reason == "SL" for reason, _ in expected)
-    assert fetcher.requests == (5 if strategy == "fixed" else 9) + 4 + sl_trades
+    assert fetcher.requests == (6 if strategy == "fixed" else 10) + 4 + sl_trades
 
 
 def test_summarise_by_strat(sample_csv):
@@ -362,11 +366,12 @@ def test_results_written(sample_csv, tmp_path, suffix):
     read = pd.read_csv if suffix == ".csv" else pd.read_excel
     # as written: pandas would read a lone boolean as 0.0 in a float column
     written = read(output, dtype={runner.REVERSAL_COLUMNS[0]: object})
-    assert list(written.columns[-15:]) == (runner.RESULT_COLUMNS
+    assert list(written.columns[-17:]) == (runner.RESULT_COLUMNS
                                            + runner.DIVERGENCE_COLUMNS
                                            + [runner.IC_COLUMN,
                                               runner.CONG_COLUMN]
                                            + runner.BOUNCES_COLUMNS
+                                           + runner.BREAK_COLUMNS
                                            + runner.REVERSAL_COLUMNS)
     assert written["exit_reason"].tolist() == ["TP", "TP", "TP", "SL"]
     # on the trade's timeframe (H12 for the first trade, D for the others)
@@ -386,6 +391,14 @@ def test_results_written(sample_csv, tmp_path, suffix):
         "", "11/10/2015 21:00; 07/01/2016 22:00; 28/01/2016 22:00",
         "23/10/2008 21:00",
         "31/08/2006 21:00; 08/10/2006 21:00; 25/10/2006 21:00; 15/04/2007 21:00"]
+    # the last clear break of each SR: GBP_AUD last closed above 1.87074 on
+    # the day of the Brexit vote; CAD_JPY never closed above 105.967 between
+    # the start of OANDA's history, in 2004, and the trade
+    assert written[runner.BREAK_COLUMNS[0]].tolist() == [841, 181, 17, 10000]
+    assert pd.to_datetime(written[runner.BREAK_COLUMNS[1]]).dt.strftime(
+        "%Y-%m-%d %H:%M").fillna("").tolist() == ["2016-06-22 21:00",
+                                                  "2018-06-05 21:00",
+                                                  "2008-10-20 21:00", ""]
     # only the CAD_JPY short hit its SL, and the price didn't reverse to its TP
     reversed_ = written[runner.REVERSAL_COLUMNS[0]]
     # FALSE in Excel, False in a .csv file
@@ -1105,13 +1118,15 @@ def test_prices_validation(tmp_path):
 
 def test_sample_journal_bidask(sample_csv, tmp_path, capsys):
     output = tmp_path / "out.csv"
-    # without divergence, the IC, congestion and bounces, which use mid
-    # prices only
+    # without divergence, the IC, congestion, bounces and breaks, which use
+    # mid prices only
     assert main([str(sample_csv), "-o", str(output), "--prices", "bidask",
-                 "--no-divergence", "--no-ic", "--no-cong", "--no-bounces"]) == 0
+                 "--no-divergence", "--no-ic", "--no-cong", "--no-bounces",
+                 "--no-breaks"]) == 0
     assert "prices are bid/ask" in capsys.readouterr().out
     results = pd.read_csv(output)
     assert results["exit_reason"].tolist() == ["TP", "TP", "TP", "SL"]
+    assert not set(runner.BREAK_COLUMNS) & set(results.columns)
 
 
 # RSI divergence at the start
@@ -1160,7 +1175,7 @@ def divergence_fetcher():
 def test_divergence_columns(tmp_path):
     fetcher = divergence_fetcher()
     results = divergence_journal(tmp_path, fetcher).set_index("id")
-    assert list(results.columns[-8:-6]) == runner.DIVERGENCE_COLUMNS
+    assert list(results.columns[-10:-8]) == runner.DIVERGENCE_COLUMNS
     got = {i: tuple(None if pd.isna(v) else v for v in row)
            for i, row in results[runner.DIVERGENCE_COLUMNS].iterrows()}
     assert got == {"short": ("Y", "N"),     # bearish divergence on H8 only
@@ -1194,9 +1209,10 @@ def test_no_divergence(tmp_path, monkeypatch):
     monkeypatch.setattr(runner.Connect, "query", fail)
     results = divergence_journal(tmp_path, fetcher, divergence=False)
     assert not set(runner.DIVERGENCE_COLUMNS) & set(results.columns)
-    assert list(results.columns[-13:]) == (runner.RESULT_COLUMNS
+    assert list(results.columns[-15:]) == (runner.RESULT_COLUMNS
                                            + [runner.IC_COLUMN, runner.CONG_COLUMN]
                                            + runner.BOUNCES_COLUMNS
+                                           + runner.BREAK_COLUMNS
                                            + runner.REVERSAL_COLUMNS)
 
 
@@ -1402,6 +1418,104 @@ def test_bounce_settings_and_no_bounces(tmp_path):
     assert pd.isna(r[runner.BOUNCES_COLUMNS[0]]) and pd.isna(r[runner.BOUNCES_COLUMNS[1]])
     r = bounce_journal(tmp_path, fetcher, bounces=False)
     assert not set(runner.BOUNCES_COLUMNS) & set(r.index)
+
+
+# The last clear break of the S/R level before the start
+
+# AUD_USD resistance at 0.7200: the area is 0.7190-0.7210. 30 daily candles
+# before START close below it, except for 3 closes above it from 20 days
+# before START, a clear break, and 2 from 10 days before, a poke.
+BELOW_SR, ABOVE_SR = 0.7150, 0.7250
+BREAK_CLOSES = ([BELOW_SR] * 10 + [ABOVE_SR] * 3 + [BELOW_SR] * 7
+                + [ABOVE_SR] * 2 + [BELOW_SR] * 8)
+# a short at the level, whose entry the price never reaches
+BREAK_TRADE = "t,AUD_USD,D,{start},short,0.7300,0.7350,0.7000,{sr}\n"
+
+
+def break_candles(closes=BREAK_CLOSES, granularity="D", step=dt.timedelta(days=1)):
+    after = [BELOW_SR] * 10
+    return candles([(c, c + 0.0005, c - 0.0005, c) for c in closes + after],
+                   start=START - step * len(closes), step=step,
+                   granularity=granularity)
+
+
+def break_journal(tmp_path, fetcher, sr="0.7200", start=START, **kwargs):
+    path = write_csv(tmp_path, BREAK_TRADE.format(start=start, sr=sr),
+                     header=IC_HEADER)
+    return run_journal(path, fetcher=fetcher, divergence=False, ic=False,
+                       cong=False, bounces=False, **kwargs).iloc[0]
+
+
+def test_break_columns(tmp_path):
+    r = break_journal(tmp_path, offline_fetcher(break_candles()))
+    # the break's last candle opened 18 days before the start; the poke
+    # after it doesn't count
+    assert r[runner.BREAK_COLUMNS[0]] == 18
+    assert r[runner.BREAK_COLUMNS[1]] == START - dt.timedelta(days=18)
+    # in the journal's time zone: the start in UK summer time; the break was
+    # before the clocks went forward, so UK time was UTC
+    r = break_journal(tmp_path, offline_fetcher(break_candles()),
+                      start=START + dt.timedelta(hours=1), timezone="Europe/London")
+    assert r[runner.BREAK_COLUMNS[0]] == 18
+    assert r[runner.BREAK_COLUMNS[1]] == START - dt.timedelta(days=18)
+
+
+def test_no_break(tmp_path):
+    from forex.breaks import BreakParams
+
+    fetcher = offline_fetcher(break_candles())
+    # 4 closes in a row needed: there's no break, which gives 10000 days
+    r = break_journal(tmp_path, fetcher, breaks=BreakParams(min_candles=4))
+    assert r[runner.BREAK_COLUMNS[0]] == 10000
+    assert pd.isna(r[runner.BREAK_COLUMNS[1]])
+    # or another number of days
+    r = break_journal(tmp_path, fetcher,
+                      breaks=BreakParams(min_candles=4, never=99999))
+    assert r[runner.BREAK_COLUMNS[0]] == 99999
+    # 2 are enough for the poke
+    r = break_journal(tmp_path, fetcher, breaks=BreakParams(min_candles=2))
+    assert r[runner.BREAK_COLUMNS[0]] == 9
+    # a break only 15 days back is out of reach
+    r = break_journal(tmp_path, fetcher, breaks=BreakParams(lookback_days=15))
+    assert r[runner.BREAK_COLUMNS[0]] == 10000
+
+
+def test_break_columns_empty(tmp_path):
+    # no SR
+    r = break_journal(tmp_path, offline_fetcher(break_candles()), sr="")
+    assert pd.isna(r[runner.BREAK_COLUMNS[0]]) and pd.isna(r[runner.BREAK_COLUMNS[1]])
+    # no daily candles before the start: the trade's own H8 candles don't count
+    r = break_journal(tmp_path, offline_fetcher(break_candles(
+        granularity="H8", step=dt.timedelta(hours=8))))
+    assert pd.isna(r[runner.BREAK_COLUMNS[0]]) and pd.isna(r[runner.BREAK_COLUMNS[1]])
+
+
+def test_breaks_on_another_timeframe(tmp_path):
+    # the same closes on H8 candles, and none on the daily chart
+    h8 = break_candles(granularity="H8", step=dt.timedelta(hours=8))
+    r = break_journal(tmp_path, offline_fetcher(h8, break_candles([])),
+                      breaks_timeframe="H8")
+    # 18 candles of 8 hours: 6 days
+    assert r[runner.BREAK_COLUMNS[0]] == 6
+    with pytest.raises(ValueError, match="Unsupported timeframe"):
+        break_journal(tmp_path, offline_fetcher(h8), breaks_timeframe="W")
+
+
+def test_break_days_written_as_whole_numbers(tmp_path):
+    # with a trade that has no SR, and so no days
+    body = (BREAK_TRADE.format(start=START, sr="0.7200")
+            + BREAK_TRADE.format(start=START, sr=""))
+    output = tmp_path / "out.csv"
+    run_journal(write_csv(tmp_path, body, header=IC_HEADER), output=output,
+                fetcher=offline_fetcher(break_candles()), divergence=False,
+                ic=False, cong=False, bounces=False)
+    written = pd.read_csv(output, dtype=str, keep_default_na=False)
+    assert written[runner.BREAK_COLUMNS[0]].tolist() == ["18", ""]
+
+
+def test_no_breaks(tmp_path):
+    r = break_journal(tmp_path, offline_fetcher(break_candles()), breaks=False)
+    assert not set(runner.BREAK_COLUMNS) & set(r.index)
 
 
 # Reversal after the SL
