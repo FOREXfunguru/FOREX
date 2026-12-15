@@ -24,6 +24,8 @@ A Python library for working with forex price data from the OANDA v3 REST API. I
 | `src/forex/bounces.py` | `find_bounces`, `BounceParams`: bounces off a trade's S/R level before its start |
 | `src/forex/breaks.py` | `find_last_break`, `BreakParams`: the last clear break of a trade's S/R level before its start, used by `journal_runner` for the days since it broke |
 | `src/forex/smma.py` | `smma`, `smma_distance`, `SMMAParams`: the smoothed moving average (TradingView's SMMA) of the closes, and its distance from a trade's start in pips, used by `journal_runner` |
+| `src/forex/trend.py` | `find_trend`, `swings`, `TrendParams`: the trend that brought the price to a trade's S/R level, its start, length and the tests of the level since then, used by `journal_runner` |
+| `src/forex/countertrend.py` | `is_countertrend`, `CountertrendParams`: whether a trade shows the signs of a countertrend one (a long-held level, a long trend into it, a divergence), used by `journal_runner` |
 | `src/forex/reversal.py` | `find_reversal`, `ReversalParams`: whether a trade that hit its SL then reversed and hit its TP, used by `journal_runner` |
 | `src/forex/divergence.py` | `detect_divergence`, `DivergenceParams`: regular RSI divergence at a trade's start, used by `journal_runner` |
 | `src/forex/pivot.py` | `Pivot`, `PivotList` (pivot detection, merging) |

@@ -34,14 +34,16 @@ import requests
 
 from forex.api.oanda.connect import Connect, OandaAPIError, OandaAuthError
 from forex.bounces import BounceParams, find_bounces
-from forex.breaks import BreakParams, find_last_break
+from forex.breaks import Break, BreakParams, find_last_break
 from forex.candle import Candle, CandleList
 from forex.congestion import CongestionParams, congestion_after
+from forex.countertrend import CountertrendParams, is_countertrend
 from forex.divergence import RSI_WARMUP, DivergenceParams, detect_divergence
 from forex.indecision import ICParams, find_ic
 from forex.params import clist_params, tjournal_params, trade_management_params
 from forex.reversal import ReversalParams, find_reversal
 from forex.smma import SMMAParams, smma_distance
+from forex.trend import TrendParams, find_trend
 from forex.trading_journal.open_trade import (AwareTrade, BreakEvenTrade,
                                               FixedTrade, TrackingAwareTrade,
                                               TrackingTrade, UnawareTrade)
@@ -119,6 +121,18 @@ BREAK_COLUMNS = [f"days_since_break{DIVERGENCE_SUFFIX}",
 # the price then, in pips: positive on the TP side, negative on the SL side
 SMMA_COLUMNS = [f"smma{DIVERGENCE_SUFFIX}",
                 f"smma_distance{DIVERGENCE_SUFFIX}"]
+
+# Columns added by run_journal with trend=True: the trend that brought the
+# price to the trade's S/R level (see forex.trend): its length in candles,
+# when it started, in the journal's time zone, and the number of times the
+# price reached the level since then
+TREND_COLUMNS = [f"trend_length{DIVERGENCE_SUFFIX}",
+                 f"trend_start{DIVERGENCE_SUFFIX}",
+                 f"retests{DIVERGENCE_SUFFIX}"]
+
+# Column added by run_journal with countertrend=True: "Y" or "N", whether the
+# trade shows the signs of a countertrend one (see forex.countertrend)
+COUNTERTREND_COLUMN = f"countertrend{DIVERGENCE_SUFFIX}"
 
 # Columns added by run_journal with reversal=True, for trades that hit their
 # SL: how far, in pips, the price went past the trade's swing before turning
@@ -701,13 +715,15 @@ def _prefetch(df: pd.DataFrame, fetcher: CandleFetcher, strategy: str,
               breaks: Optional[BreakParams] = None,
               breaks_timeframe: str = "D",
               smma: Optional[SMMAParams] = None,
-              smma_timeframe: Optional[str] = None) -> None:
+              smma_timeframe: Optional[str] = None,
+              trend: Optional[TrendParams] = None) -> None:
     """Download every pair and timeframe the journal needs, merging the
     ranges of trades that are close in time into one download. With
-    'divergence', 'ic', 'bounces', 'breaks' or 'smma', also the candles
-    before each start that detecting them needs; bounces on
+    'divergence', 'ic', 'bounces', 'breaks', 'smma' or 'trend', also the
+    candles before each start that detecting them needs; bounces on
     'bounces_timeframe', or the trade's own, breaks on 'breaks_timeframe',
-    and the SMMA on 'smma_timeframe', or the trade's own."""
+    the SMMA on 'smma_timeframe', or the trade's own, and the trend on the
+    trade's own, with the last break before it."""
     needed: Dict[Tuple[str, str], List[Tuple[datetime, datetime]]] = {}
     for _, row in df.iterrows():
         window = _window(_utc_start(row), row["timeframe"], expires, max_candles)
@@ -727,9 +743,12 @@ def _prefetch(df: pd.DataFrame, fetcher: CandleFetcher, strategy: str,
             tf = bounces_timeframe or row["timeframe"]
             needed.setdefault((row["pair"], tf), []).append(
                 _bounces_window(_utc_start(row), tf, bounces))
-        if breaks is not None and _row_sr(row) is not None:
+        if (breaks is not None or trend is not None) and _row_sr(row) is not None:
             needed.setdefault((row["pair"], breaks_timeframe), []).append(
-                _breaks_window(_utc_start(row), breaks))
+                _breaks_window(_utc_start(row), breaks or BreakParams()))
+        if trend is not None and _row_sr(row) is not None:
+            needed.setdefault((row["pair"], row["timeframe"]), []).append(
+                _trend_window(_utc_start(row), row["timeframe"], trend))
         if smma is not None:
             tf = smma_timeframe or row["timeframe"]
             needed.setdefault((row["pair"], tf), []).append(
@@ -924,19 +943,75 @@ def breaks_at(row, fetcher: CandleFetcher, timeframe: str = "D",
     (params.never, None) if there's no break in the lookback; (None, None)
     if the row has no SR or there are no candles before the start."""
     params = params or BreakParams()
-    sr = _row_sr(row)
-    if sr is None:
+    if _row_sr(row) is None:
         return None, None
+    done, found = _last_break(row, fetcher, timeframe, params)
+    if not done:
+        return None, None
+    if found is None:
+        return params.never, None
+    return (_utc_start(row) - found.last.time).days, from_utc(found.last.time, zone)
+
+
+def _last_break(row, fetcher: CandleFetcher, timeframe: str,
+                params: BreakParams) -> Tuple[List[Candle], Optional[Break]]:
+    """The candles on 'timeframe' completed before a loaded journal row's
+    start, in the lookback, and the last clear break of its SR in them"""
     start, period = _utc_start(row), candle_period(timeframe)
     w_start, w_end = _breaks_window(start, params)
     done = [c for c in fetcher.candles(row["pair"], timeframe, w_start, w_end).candles
             if c.time + period <= start]
     if not done:
-        return None, None
-    found = find_last_break(done, sr, row["type"], row["pair"], params)
-    if found is None:
-        return params.never, None
-    return (start - found.last.time).days, from_utc(found.last.time, zone)
+        return done, None
+    return done, find_last_break(done, _row_sr(row), row["type"], row["pair"], params)
+
+
+# The trend into the S/R level
+
+def _trend_window(start: datetime, timeframe: str,
+                  params: TrendParams) -> Tuple[datetime, datetime]:
+    """Time range of the candles the trend's start is looked for in,
+    doubled to allow for weekends and holidays"""
+    period = candle_period(timeframe)
+    return start - period * (params.lookback + 1) * 2, start
+
+
+def trend_at(row, fetcher: CandleFetcher,
+             params: Optional[TrendParams] = None,
+             break_params: Optional[BreakParams] = None,
+             breaks_timeframe: str = "D",
+             zone: ZoneInfo = ZoneInfo("UTC")) -> Tuple[Optional[int],
+                                                        Optional[datetime],
+                                                        Optional[int]]:
+    """The trend that brought the price to a loaded journal row's SR (see
+    forex.trend), on the trade's timeframe, after the last clear break of the
+    SR on 'breaks_timeframe': its length in candles, up to the first test of
+    the level, the open time of its start in 'zone', and the number of tests
+    of the level since then.
+    (0, None, 0) if the price was beyond the level until the start; (None,
+    None, None) if the row has no SR or there are no candles before the
+    start."""
+    params = params or TrendParams()
+    if _row_sr(row) is None:
+        return None, None, None
+    timeframe = row["timeframe"]
+    start, period = _utc_start(row), candle_period(timeframe)
+    w_start, w_end = _trend_window(start, timeframe, params)
+    done = [c for c in fetcher.candles(row["pair"], timeframe, w_start, w_end).candles
+            if c.time + period <= start][-params.lookback:]
+    if not done:
+        return None, None, None
+    _, found = _last_break(row, fetcher, breaks_timeframe,
+                           break_params or BreakParams())
+    since = 0
+    if found is not None:
+        # the trend starts after the break's last candle has closed
+        end = found.last.time + candle_period(breaks_timeframe)
+        since = next((i for i, c in enumerate(done) if c.time >= end), len(done))
+    trend = find_trend(done, _row_sr(row), row["type"], params, since)
+    if trend is None:
+        return 0, None, 0
+    return trend.length, from_utc(trend.start.time, zone), trend.retests
 
 
 # The smoothed moving average at the start
@@ -1132,6 +1207,8 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                 breaks_timeframe: str = "D",
                 smma: Union[bool, SMMAParams] = True,
                 smma_timeframe: Optional[str] = None,
+                trend: Union[bool, TrendParams] = True,
+                countertrend: Union[bool, CountertrendParams] = True,
                 reversal: Union[bool, ReversalParams] = True) -> pd.DataFrame:
     """Replay every trade in a journal against OANDA prices.
 
@@ -1192,6 +1269,18 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
               SMMAParams given here. False leaves them out.
         smma_timeframe: the timeframe of the SMMA, e.g. "D"; by default each
                         trade's own
+        trend: add TREND_COLUMNS, the trend that brought the price to each
+               trade's SR (see forex.trend), with the default settings or
+               those of a TrendParams given here. The trend starts after the
+               last clear break of the SR, found with the settings of
+               'breaks' (the defaults if it's False). False leaves them out.
+        countertrend: add COUNTERTREND_COLUMN, whether each trade shows the
+                      signs of a countertrend one (see forex.countertrend),
+                      with the default settings or those of a
+                      CountertrendParams given here. It needs 'breaks',
+                      'trend' and, if the settings ask for a divergence,
+                      'divergence'; without them it's left out. False leaves
+                      it out.
         reversal: add REVERSAL_COLUMNS: for each trade that hit its SL,
                   whether the price then reversed and hit the TP (see
                   forex.reversal), with the default settings or those of a
@@ -1233,7 +1322,7 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
         Both are empty without an SR, or with too few candles.
         and, with 'breaks', BREAK_COLUMNS:
             days_since_break_calc  days from the last clear break of the SR
-                                   to the start: 3 daily closes in a row
+                                   to the start: 5 daily closes in a row
                                    beyond SR +- 10 pips, above it for a
                                    short, below it for a long; 10000 if
                                    there's none in OANDA's history
@@ -1247,6 +1336,21 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                                    price for a long, below it for a short),
                                    negative on the SL side
         Both are empty with fewer than 200 candles before the start.
+        and, with 'trend', TREND_COLUMNS:
+            trend_length_calc      candles from the start of the trend that
+                                   brought the price to the SR, a rise for a
+                                   short and a fall for a long, to the first
+                                   candle that reached the SR; 0 if the price
+                                   was beyond the SR until the start
+            trend_start_calc       open time of the candle it started at
+            retests_calc           times the price reached the SR since then
+        All are empty without an SR.
+        and, with 'countertrend', COUNTERTREND_COLUMN:
+            countertrend_calc      "Y" or "N": whether the SR last broke 150
+                                   days or more before the start, the trend
+                                   into it is 50 candles or more, and there
+                                   was a divergence on the trade's timeframe
+                                   or the daily chart; empty without an SR
         and, with 'reversal', REVERSAL_COLUMNS, for trades that hit their SL:
             reversed_calc      pips the price went past the trade's swing
                                (the highest high, for a short, of the 5
@@ -1299,6 +1403,24 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
         smma_params = smma
     else:
         smma_params = SMMAParams() if smma else None
+    if isinstance(trend, TrendParams):
+        trend_params = trend
+    else:
+        trend_params = TrendParams() if trend else None
+    if isinstance(countertrend, CountertrendParams):
+        ct_params = countertrend
+    else:
+        ct_params = CountertrendParams() if countertrend else None
+    if ct_params is not None:
+        missing = [name for name, on in (("breaks", break_params),
+                                         ("trend", trend_params))
+                   if on is None]
+        if ct_params.divergence and div_params is None:
+            missing.append("divergence")
+        if missing:
+            j_logger.warning(f"countertrend_calc left out: it needs "
+                             f"{', '.join(missing)}")
+            ct_params = None
     if isinstance(reversal, ReversalParams):
         reversal_params = reversal
     else:
@@ -1314,7 +1436,8 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
         _prefetch(df, fetcher, strategy, expires, max_candles, div_params,
                   find_ic_with if (ic_params or cong_params) else None,
                   bounce_params, bounces_timeframe, break_params,
-                  breaks_timeframe, smma_params, smma_timeframe)
+                  breaks_timeframe, smma_params, smma_timeframe,
+                  trend_params)
         rows = [run_trade(row, fetcher, strategy, expires, max_candles, zone,
                           prices)
                 for _, row in df.iterrows()]
@@ -1353,6 +1476,20 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                 (row[SMMA_COLUMNS[0]],
                  row[SMMA_COLUMNS[1]]) = smma_at(journal_row, fetcher, tf,
                                                  smma_params)
+        if trend_params is not None:
+            for row, (_, journal_row) in zip(rows, df.iterrows()):
+                (row[TREND_COLUMNS[0]], row[TREND_COLUMNS[1]],
+                 row[TREND_COLUMNS[2]]) = trend_at(journal_row, fetcher,
+                                                   trend_params, break_params,
+                                                   breaks_timeframe, zone)
+        if ct_params is not None:
+            for row in rows:
+                found = is_countertrend(
+                    row[BREAK_COLUMNS[0]], row[TREND_COLUMNS[0]],
+                    row.get(DIVERGENCE_COLUMNS[0]),
+                    row.get(DIVERGENCE_COLUMNS[1]), ct_params)
+                row[COUNTERTREND_COLUMN] = (None if found is None
+                                            else "Y" if found else "N")
         if reversal_params is not None:
             # the SL hits are known now: download what comes after them
             _prefetch_reversals(df, rows, fetcher, reversal_params)
@@ -1384,6 +1521,8 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
              + (BOUNCES_COLUMNS if bounce_params is not None else [])
              + (BREAK_COLUMNS if break_params is not None else [])
              + (SMMA_COLUMNS if smma_params is not None else [])
+             + (TREND_COLUMNS if trend_params is not None else [])
+             + ([COUNTERTREND_COLUMN] if ct_params is not None else [])
              + (REVERSAL_COLUMNS if reversal_params is not None else []))
     computed = pd.DataFrame(rows, index=df.index, columns=added)
     for col in added:
@@ -1393,6 +1532,9 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
     if break_params is not None:
         # whole days, written as such even when some trades have none
         results[BREAK_COLUMNS[0]] = results[BREAK_COLUMNS[0]].astype("Int64")
+    if trend_params is not None:
+        for col in (TREND_COLUMNS[0], TREND_COLUMNS[2]):
+            results[col] = results[col].astype("Int64")
     results.attrs["timezone"] = zone.key
     results.attrs["prices"] = prices
     j_logger.info(f"Ran {len(results)} trades with {fetcher.requests} API requests")
@@ -1537,6 +1679,15 @@ def main(argv=None) -> int:
     parser.add_argument("--smma-timeframe", metavar="TF",
                         help="timeframe of the SMMA, e.g. D (default: each "
                              "trade's own)")
+    parser.add_argument("--no-trend", action="store_true",
+                        help="don't add the trend_length_calc, "
+                             "trend_start_calc and retests_calc columns (the "
+                             "trend that brought the price to each trade's "
+                             "SR), nor countertrend_calc")
+    parser.add_argument("--no-countertrend", action="store_true",
+                        help="don't add the countertrend_calc column (whether "
+                             "each trade shows the signs of a countertrend "
+                             "one)")
     parser.add_argument("--no-reversal", action="store_true",
                         help="don't add the reversed_calc and "
                              "reversed_time_calc columns (whether each trade "
@@ -1610,6 +1761,9 @@ def _main(args) -> int:
                               breaks_timeframe=args.breaks_timeframe,
                               smma=not args.no_smma,
                               smma_timeframe=args.smma_timeframe,
+                              trend=not args.no_trend,
+                              countertrend=not (args.no_countertrend
+                                                or args.no_trend),
                               reversal=not args.no_reversal)
     except (JournalError, OandaAuthError, OandaAPIError, FileNotFoundError,
             requests.exceptions.ConnectionError) as err:

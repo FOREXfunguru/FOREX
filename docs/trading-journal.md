@@ -145,10 +145,14 @@ The results file is your journal, with `id` and `pair` as its first two columns,
 | `bounces_calc` | number of [bounces off the trade's `SR`](#bounces-off-the-sr-level) in the 1000 candles before `start`: resistance bounces for a short, support bounces for a long |
 | `bounces_times_calc` | their turning points, in the journal's time zone, separated by `; ` |
 | `cong_start_calc` | number of candles in the [congestion window](#congestion-after-the-ic) right after the IC, where the trade's side isn't in control; 0 if fewer than 3 |
-| `days_since_break_calc` | days since the [last clear break of the trade's `SR`](#days-since-the-level-broke): 3 daily closes in a row beyond it, above it for a short, below it for a long; 10000 if there's none in OANDA's history |
+| `days_since_break_calc` | days since the [last clear break of the trade's `SR`](#days-since-the-level-broke): 5 daily closes in a row beyond it, above it for a short, below it for a long; 10000 if there's none in OANDA's history |
 | `break_time_calc` | open time of the break's last daily candle, in the journal's time zone |
 | `smma_calc` | the [SMMA 200](#smma-at-the-start) of the closes at the last candle completed before `start`, on the trade's timeframe |
 | `smma_distance_calc` | its distance from that candle's close, in pips: positive on the TP side (above the price for a long, below it for a short), negative on the SL side |
+| `trend_length_calc` | candles, on the trade's timeframe, in the [trend that brought the price to the `SR`](#the-trend-into-the-level), from its start to the first candle that reached the `SR`: a rise for a short, a fall for a long; 0 if the price was beyond the `SR` until `start` |
+| `trend_start_calc` | open time of the candle it started at, its lowest low for a short or highest high for a long, in the journal's time zone |
+| `retests_calc` | times the price reached the `SR` since then, each in a separate leg |
+| `countertrend_calc` | `Y` or `N`: whether the trade shows the [signs of a countertrend one](#countertrend-trades): the `SR` held 150 days or more, a trend into it of 50 candles or more, and a divergence on the trade's timeframe or the daily chart |
 | `reversed_calc` | for a trade that hit its SL, whether the price then [reversed and hit the TP](#reversal-after-the-sl): how far it went past the trade's swing before turning, in pips, or `False`; empty for other trades |
 | `reversed_time_calc` | open time of the candle where it turned, in the journal's time zone |
 
@@ -264,11 +268,11 @@ Three support bounces off 1.54123 before the long of December 2018. Each `Bounce
 
 `days_since_break_calc` tells how long the trade's level (`SR`) has held: the days since the price last broke it clearly. A short sells at resistance, which breaks when the price closes above it; a long buys at support, which breaks when the price closes below it.
 
-The level's area is `SR` ± 10 pips, and a break is clear when **3 daily closes in a row** are beyond the far side of the area (above it, for a short). The price closing beyond it for a day or two and coming back, or wicks through it, don't count. The days run from the open of the break's last candle, the last close beyond the area, to `start`, and `break_time_calc` gives that open time. If the price is still beyond the level when the trade starts, that's the last completed candle.
+The level's area is `SR` ± 10 pips, and a break is clear when **5 daily closes in a row** are beyond the far side of the area (above it, for a short). The price closing beyond it for up to 4 days and coming back to test the level again, a false break, or wicks through it, don't count. The days run from the open of the break's last candle, the last close beyond the area, to `start`, and `break_time_calc` gives that open time. If the price is still beyond the level when the trade starts, that's the last completed candle.
 
 The break is looked for on daily closes (mid prices), back to the start of OANDA's history: May 2002 for the major pairs, mid-2004 for most others. If there's none, the price hasn't closed clearly beyond the level since then, and `days_since_break_calc` is **10000**, with `break_time_calc` empty.
 
-The defaults agree with 109 of 150 trades whose "days since price broke" was measured by hand, to within 5 days or 10% (counting 10000 and more as no break). Of the other 41, 14 were marked as never broken, though the price had closed clearly beyond the level before, 11 to 18 years before for half of them. In the rest, one count took in a break that the other passed over, or the two differ by a little more than 10%.
+The defaults agree with 109 of 150 trades whose "days since price broke" was measured by hand, to within 5 days or 10% (counting 10000 and more as no break). Of the other 41, 13 were marked as never broken, though the price had closed clearly beyond the level before, 11 to 18 years before for half of them. In the rest, one count took in a break that the other passed over, or the two differ by a little more than 10%. 3 or 4 closes in a row agree with about as many, but count false breaks that the trades' retests show weren't breaks.
 
 The cells are empty when the trade has no `SR`. `--breaks-timeframe H8` (`breaks_timeframe="H8"` in Python) looks for breaks on another timeframe, still counting the days. `--no-breaks` (`breaks=False`) leaves the columns out, and `run_journal(..., breaks=BreakParams(...))` uses other settings. The daily candles come in the same bulk downloads as the rest, one or two more requests per pair.
 
@@ -326,6 +330,60 @@ print(round(d.smma, 5), d.price, d.pips)
 ```
 
 For the short of 11 October 2018, after GBP/AUD's rally, the SMMA was 780 pips below the price: on the short's TP side. These 1744 candles give 0.2 pips more than the 2000 that `forex-journal` uses.
+
+### The trend into the level
+
+`trend_length_calc` is the length, in candles of the trade's timeframe, of the trend that brought the price to the trade's level: the rise to the resistance for a short, the fall to the support for a long. `trend_start_calc` is when it started, and `retests_calc` how many times the price reached the level since then. For a short (a long is the mirror image):
+
+1. **swings:** a swing low is a low the price then rose at least **4 ATRs** from, and a swing high one it then fell 4 ATRs from. Smaller moves are part of the leg they're in. The ATR is the average range (high − low) of the last 100 candles, so this means the same on quiet and volatile pairs;
+2. **walking back** from `start` through the swing lows, a low isn't where the trend started if:
+   - the price went lower after it;
+   - the price had reached the level before falling to it: that low is a pullback between tests of the level, and the trend began before the first test;
+   - it's a **retrace**: it gave back no more than **61.8%** of the rise from the swing low before it, and the trend went on after it;
+3. the trend's start is the first low that is none of these: the lowest point before the price rose to the level;
+4. the trend's length runs from its start to the **first candle that reached the level**, both counted. The time the price then spent testing the level, its pullbacks and retests, isn't part of the trend. If it never reached the level, the length runs to the last candle before `start`.
+
+The level is reached when the price gets within **a quarter of an ATR** of `SR`. On the H8 trades of two journals, that's a median of 9 pips, from 1.6 for ZAR/JPY and 4 for USD/THB to over 20 for GBP/JPY and CHF/JPY: a width in pips would be too wide on some pairs and too narrow on others. The walk never goes back past the [last clear break of the level](#days-since-the-level-broke): the price can't have started rising to a resistance while it was above it. When the price was beyond the level until the trade, `trend_length_calc` is 0. Without a break, it goes back up to 3000 candles.
+
+Hand-picked trend starts vary a lot, so the length doesn't often match one measured by hand: on 150 countertrend trades, 47 agree to within 5 candles or 10%, against 36 if every pullback of 4 ATRs started the trend again. Swings of 5 ATRs would make 50 agree, but would make `countertrend_calc` less accurate. The length does separate the setups: the median is 65 candles for countertrend trades, 10 for pullbacks and 25 for ranges. `retests_calc` matches 66 of 149 hand counts.
+
+`--no-trend` (`trend=False` in Python) leaves the columns out, and `run_journal(..., trend=TrendParams(...))` uses other settings. The candles come in the same bulk downloads as the rest, one or two more requests per pair and timeframe.
+
+In Python, `find_trend` in `forex.trend` finds the trend in any candles you give it:
+
+```python
+from forex.api.oanda.connect import Connect
+from forex.trend import find_trend
+
+clist = Connect(instrument="GBP_AUD", granularity="H12").query(
+    "2018-06-01T21:00:00", "2018-10-11T09:00:00")
+t = find_trend(clist.candles, 1.87074, "short")
+print(t.start.time, t.start.l, t.length, t.retests)
+```
+```
+2018-08-08 21:00:00 1.72834 90 1
+```
+
+Before the short of 11 October 2018, GBP/AUD rose from 1.72834 to the resistance in 90 H12 candles, first reaching it in the candle that opened on 10 October at 09:00 UTC. On the way it dipped from 1.84003 to 1.79362 in September, giving back 42% of the rise: a retrace, not a new start. `since=` gives the index of the first candle the trend can start at, such as the first after a break. Times are UTC.
+
+### Countertrend trades
+
+`countertrend_calc` is `Y` when the trade shows three signs that the trend into its level is ending:
+
+1. **the level has held a long time:** `days_since_break_calc` is **150 days** or more;
+2. **the trend into it is long:** `trend_length_calc` is **50 candles** or more;
+3. **a divergence:** `divergence_calc` or `divergence_D_calc` is `Y`.
+
+The defaults favour being right over finding every countertrend trade. They were chosen on one journal whose setups were labelled by hand, and checked on another:
+
+| Journal | Countertrend trades found | `Y` that are countertrend |
+|---|---|---|
+| chosen on (212 trades) | 52 of 82 | 88% |
+| checked on (176 trades) | 38 of 68 | 90% |
+
+Without the trend length, the rule finds 62 and 47, right 79% and 84% of the time: the length mostly weeds out ranges. All the trades it marks `Y` wrongly were labelled ranges, none pullbacks.
+
+The cell is empty when the trade has no `SR`, or when neither divergence was `Y` and one couldn't be told. It needs the breaks, trend and divergence columns: without one of them it's left out, with a warning. `--no-countertrend` (`countertrend=False` in Python) leaves it out, and `run_journal(..., countertrend=CountertrendParams(...))` uses other settings, such as `min_days=300` to be right more often and find fewer, or `divergence=False`.
 
 ### Reversal after the SL
 
