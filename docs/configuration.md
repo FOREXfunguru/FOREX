@@ -138,7 +138,7 @@ The settings of `find_last_break` (see [Days since the level broke](trading-jour
 | Name | Default | Used for |
 |---|---|---|
 | `sr_pips` | `10` | half-width of the level's area, in pips |
-| `min_candles` | `3` | a clear break is at least this many closes in a row beyond the far side of the area |
+| `min_candles` | `5` | a clear break is at least this many closes in a row beyond the far side of the area; fewer, and the price often comes back to test the level again |
 | `lookback_days` | `10000` | days before a trade's start that `forex-journal` looks for a break in: more than OANDA's history; `find_last_break` itself uses all the candles it's given |
 | `never` | `10000` | the days `forex-journal` gives when there's no break in that time |
 
@@ -150,6 +150,28 @@ The settings of `smma_distance` (see [SMMA at the start](trading-journal.md#smma
 |---|---|---|
 | `length` | `200` | closes the SMMA is averaged over |
 | `candles` | `2000` | completed candles before a trade's start that `forex-journal` calculates the SMMA from, enough for its starting point not to matter; `smma_distance` itself uses all the candles it's given |
+
+## `TrendParams`: the trend into the level
+
+The settings of `find_trend` (see [The trend into the level](trading-journal.md#the-trend-into-the-level)), in `forex/trend.py`. You pass an instance: `run_journal("trades.csv", trend=TrendParams(swing_atr=6))`.
+
+| Name | Default | Used for |
+|---|---|---|
+| `swing_atr` | `4.0` | a swing low (high) is confirmed when the price then rises (falls) this many ATRs from it; smaller moves are part of the leg they're in |
+| `atr_candles` | `100` | the ATR is the average range of this many candles, the last before the start |
+| `sr_atr` | `0.25` | half-width of the level's area, in ATRs: the price reaches the level when it gets this close to `SR`. In ATRs rather than pips, so the area is as narrow on a pair with small pips, like USD/THB, as on the others |
+| `max_retrace` | `0.618` | a pullback low that gave back at most this share of the rise (the fall, for a long) from the swing low before it is a retrace in the trend, not its start; `0` makes every pullback of `swing_atr` ATRs a new start |
+| `lookback` | `3000` | completed candles before a trade's start that `forex-journal` looks for the trend's start in; `find_trend` itself uses all the candles it's given |
+
+## `CountertrendParams`: countertrend trades
+
+The settings of `is_countertrend` (see [Countertrend trades](trading-journal.md#countertrend-trades)), in `forex/countertrend.py`. You pass an instance: `run_journal("trades.csv", countertrend=CountertrendParams(min_days=300))`.
+
+| Name | Default | Used for |
+|---|---|---|
+| `min_days` | `150` | the level last broke clearly at least this many days before the start |
+| `min_trend` | `50` | the trend into the level, up to its first test, is at least this many candles long, on the trade's timeframe |
+| `divergence` | `True` | a divergence at the start is needed, on the trade's timeframe or the daily chart |
 
 ## `ReversalParams`: reversal after the SL
 

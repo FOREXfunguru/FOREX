@@ -30,8 +30,10 @@ class BreakParams:
     """Settings for find_last_break."""
     # half-width of the level's area, in pips
     sr_pips: float = 10.0
-    # a clear break is at least this many closes in a row beyond the area
-    min_candles: int = 3
+    # a clear break is at least this many closes in a row beyond the area:
+    # with fewer, 4 daily closes say, the price often comes back to test the
+    # level again, a false break
+    min_candles: int = 5
     # days before a trade's start that forex-journal looks for a break in:
     # more than OANDA's history, which starts in 2002 to 2004 for most pairs
     lookback_days: int = 10000

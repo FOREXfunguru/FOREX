@@ -342,12 +342,13 @@ def test_sample_journal(sample_csv, strategy, expected):
     assert list(zip(results["exit_reason"], results["pips"])) == expected
     # 4 trades on 4 pairs: 1 request per pair and timeframe, including the
     # daily candles for the H12 trade's divergence and for each trade's
-    # breaks, plus 1 more for EUR_AUD's, as 4500 daily candles from the
-    # start of its history in 2004 end before its trade; 1 per trade for
-    # the 1-minute candles of its entry candle, and 1 per trade that hit its
-    # SL for the candles after it, to tell whether it reversed
+    # breaks, plus 1 more each for EUR_AUD's, as 4500 daily candles from the
+    # start of its history in 2004 end before its trade, and for GBP_AUD's
+    # H12 trend, as 4500 H12 candles from 2010 end in August 2018; 1 per
+    # trade for the 1-minute candles of its entry candle, and 1 per trade
+    # that hit its SL for the candles after it, to tell whether it reversed
     sl_trades = sum(reason == "SL" for reason, _ in expected)
-    assert fetcher.requests == (6 if strategy == "fixed" else 10) + 4 + sl_trades
+    assert fetcher.requests == (7 if strategy == "fixed" else 11) + 4 + sl_trades
 
 
 def test_summarise_by_strat(sample_csv):
@@ -366,13 +367,15 @@ def test_results_written(sample_csv, tmp_path, suffix):
     read = pd.read_csv if suffix == ".csv" else pd.read_excel
     # as written: pandas would read a lone boolean as 0.0 in a float column
     written = read(output, dtype={runner.REVERSAL_COLUMNS[0]: object})
-    assert list(written.columns[-19:]) == (runner.RESULT_COLUMNS
+    assert list(written.columns[-23:]) == (runner.RESULT_COLUMNS
                                            + runner.DIVERGENCE_COLUMNS
                                            + [runner.IC_COLUMN,
                                               runner.CONG_COLUMN]
                                            + runner.BOUNCES_COLUMNS
                                            + runner.BREAK_COLUMNS
                                            + runner.SMMA_COLUMNS
+                                           + runner.TREND_COLUMNS
+                                           + [runner.COUNTERTREND_COLUMN]
                                            + runner.REVERSAL_COLUMNS)
     assert written["exit_reason"].tolist() == ["TP", "TP", "TP", "SL"]
     # on the trade's timeframe (H12 for the first trade, D for the others)
@@ -393,12 +396,14 @@ def test_results_written(sample_csv, tmp_path, suffix):
         "23/10/2008 21:00",
         "31/08/2006 21:00; 08/10/2006 21:00; 25/10/2006 21:00; 15/04/2007 21:00"]
     # the last clear break of each SR: GBP_AUD last closed above 1.87074 on
-    # the day of the Brexit vote; CAD_JPY never closed above 105.967 between
-    # the start of OANDA's history, in 2004, and the trade
-    assert written[runner.BREAK_COLUMNS[0]].tolist() == [841, 181, 17, 10000]
+    # the day of the Brexit vote; EUR_AUD's 3 closes below 1.54123 in June
+    # 2018 were a false break, so its last clear one is the 8 closes of
+    # January 2018; CAD_JPY never closed above 105.967 between the start of
+    # OANDA's history, in 2004, and the trade
+    assert written[runner.BREAK_COLUMNS[0]].tolist() == [841, 314, 17, 10000]
     assert pd.to_datetime(written[runner.BREAK_COLUMNS[1]]).dt.strftime(
         "%Y-%m-%d %H:%M").fillna("").tolist() == ["2016-06-22 21:00",
-                                                  "2018-06-05 21:00",
+                                                  "2018-01-23 22:00",
                                                   "2008-10-20 21:00", ""]
     # the SMMA 200 at each start, on the trade's own timeframe, and its
     # distance from the price: NZD_USD had crashed below it, which puts it
@@ -407,6 +412,20 @@ def test_results_written(sample_csv, tmp_path, suffix):
                                                         0.72183, 101.567]
     assert written[runner.SMMA_COLUMNS[1]].tolist() == [780.4, 107.5, -1355.8,
                                                         418.5]
+    # the trend into each SR, after its last break, up to its first test:
+    # GBP_AUD rose to its resistance from 8 August 2018, 90 H12 candles, the
+    # dip of 21 September a retrace; CAD_JPY from the low of the yen
+    # carry-trade unwind in March 2007; NZD_USD's short rally after the 2008
+    # crash took 3 days, and it broke its SR 17 days before
+    assert written[runner.TREND_COLUMNS[0]].tolist() == [90, 38, 3, 38]
+    assert pd.to_datetime(written[runner.TREND_COLUMNS[1]]).dt.strftime(
+        "%Y-%m-%d %H:%M").tolist() == ["2018-08-08 21:00", "2018-10-10 21:00",
+                                       "2008-10-26 21:00", "2007-03-05 22:00"]
+    assert written[runner.TREND_COLUMNS[2]].tolist() == [1, 1, 1, 1]
+    # GBP_AUD has a divergence, a long-held level and a long trend;
+    # EUR_AUD's trend is 38 candles, short of 50, NZD_USD broke its SR 17
+    # days before, and CAD_JPY has no divergence
+    assert written[runner.COUNTERTREND_COLUMN].tolist() == ["Y", "N", "N", "N"]
     # only the CAD_JPY short hit its SL, and the price didn't reverse to its TP
     reversed_ = written[runner.REVERSAL_COLUMNS[0]]
     # FALSE in Excel, False in a .csv file
@@ -1126,16 +1145,18 @@ def test_prices_validation(tmp_path):
 
 def test_sample_journal_bidask(sample_csv, tmp_path, capsys):
     output = tmp_path / "out.csv"
-    # without divergence, the IC, congestion, bounces, breaks and the SMMA,
-    # which use mid prices only
+    # without divergence, the IC, congestion, bounces, breaks, the SMMA and
+    # the trend, which use mid prices only
     assert main([str(sample_csv), "-o", str(output), "--prices", "bidask",
                  "--no-divergence", "--no-ic", "--no-cong", "--no-bounces",
-                 "--no-breaks", "--no-smma"]) == 0
+                 "--no-breaks", "--no-smma", "--no-trend"]) == 0
     assert "prices are bid/ask" in capsys.readouterr().out
     results = pd.read_csv(output)
     assert results["exit_reason"].tolist() == ["TP", "TP", "TP", "SL"]
     assert not set(runner.BREAK_COLUMNS) & set(results.columns)
     assert not set(runner.SMMA_COLUMNS) & set(results.columns)
+    assert not set(runner.TREND_COLUMNS) & set(results.columns)
+    assert runner.COUNTERTREND_COLUMN not in results.columns
 
 
 # RSI divergence at the start
@@ -1184,7 +1205,7 @@ def divergence_fetcher():
 def test_divergence_columns(tmp_path):
     fetcher = divergence_fetcher()
     results = divergence_journal(tmp_path, fetcher).set_index("id")
-    assert list(results.columns[-12:-10]) == runner.DIVERGENCE_COLUMNS
+    assert list(results.columns[-16:-14]) == runner.DIVERGENCE_COLUMNS
     got = {i: tuple(None if pd.isna(v) else v for v in row)
            for i, row in results[runner.DIVERGENCE_COLUMNS].iterrows()}
     assert got == {"short": ("Y", "N"),     # bearish divergence on H8 only
@@ -1218,11 +1239,13 @@ def test_no_divergence(tmp_path, monkeypatch):
     monkeypatch.setattr(runner.Connect, "query", fail)
     results = divergence_journal(tmp_path, fetcher, divergence=False)
     assert not set(runner.DIVERGENCE_COLUMNS) & set(results.columns)
-    assert list(results.columns[-17:]) == (runner.RESULT_COLUMNS
+    # and no countertrend_calc, which needs divergence
+    assert list(results.columns[-20:]) == (runner.RESULT_COLUMNS
                                            + [runner.IC_COLUMN, runner.CONG_COLUMN]
                                            + runner.BOUNCES_COLUMNS
                                            + runner.BREAK_COLUMNS
                                            + runner.SMMA_COLUMNS
+                                           + runner.TREND_COLUMNS
                                            + runner.REVERSAL_COLUMNS)
 
 
@@ -1433,11 +1456,11 @@ def test_bounce_settings_and_no_bounces(tmp_path):
 # The last clear break of the S/R level before the start
 
 # AUD_USD resistance at 0.7200: the area is 0.7190-0.7210. 30 daily candles
-# before START close below it, except for 3 closes above it from 20 days
-# before START, a clear break, and 2 from 10 days before, a poke.
+# before START close below it, except for 5 closes above it from 22 days
+# before START, a clear break, and 4 from 10 days before, a false break.
 BELOW_SR, ABOVE_SR = 0.7150, 0.7250
-BREAK_CLOSES = ([BELOW_SR] * 10 + [ABOVE_SR] * 3 + [BELOW_SR] * 7
-                + [ABOVE_SR] * 2 + [BELOW_SR] * 8)
+BREAK_CLOSES = ([BELOW_SR] * 8 + [ABOVE_SR] * 5 + [BELOW_SR] * 7
+                + [ABOVE_SR] * 4 + [BELOW_SR] * 6)
 # a short at the level, whose entry the price never reaches
 BREAK_TRADE = "t,AUD_USD,D,{start},short,0.7300,0.7350,0.7000,{sr}\n"
 
@@ -1458,8 +1481,8 @@ def break_journal(tmp_path, fetcher, sr="0.7200", start=START, **kwargs):
 
 def test_break_columns(tmp_path):
     r = break_journal(tmp_path, offline_fetcher(break_candles()))
-    # the break's last candle opened 18 days before the start; the poke
-    # after it doesn't count
+    # the break's last candle opened 18 days before the start; the false
+    # break after it doesn't count
     assert r[runner.BREAK_COLUMNS[0]] == 18
     assert r[runner.BREAK_COLUMNS[1]] == START - dt.timedelta(days=18)
     # in the journal's time zone: the start in UK summer time; the break was
@@ -1474,17 +1497,17 @@ def test_no_break(tmp_path):
     from forex.breaks import BreakParams
 
     fetcher = offline_fetcher(break_candles())
-    # 4 closes in a row needed: there's no break, which gives 10000 days
-    r = break_journal(tmp_path, fetcher, breaks=BreakParams(min_candles=4))
+    # 6 closes in a row needed: there's no break, which gives 10000 days
+    r = break_journal(tmp_path, fetcher, breaks=BreakParams(min_candles=6))
     assert r[runner.BREAK_COLUMNS[0]] == 10000
     assert pd.isna(r[runner.BREAK_COLUMNS[1]])
     # or another number of days
     r = break_journal(tmp_path, fetcher,
-                      breaks=BreakParams(min_candles=4, never=99999))
+                      breaks=BreakParams(min_candles=6, never=99999))
     assert r[runner.BREAK_COLUMNS[0]] == 99999
-    # 2 are enough for the poke
-    r = break_journal(tmp_path, fetcher, breaks=BreakParams(min_candles=2))
-    assert r[runner.BREAK_COLUMNS[0]] == 9
+    # 4 are enough for the false break
+    r = break_journal(tmp_path, fetcher, breaks=BreakParams(min_candles=4))
+    assert r[runner.BREAK_COLUMNS[0]] == 7
     # a break only 15 days back is out of reach
     r = break_journal(tmp_path, fetcher, breaks=BreakParams(lookback_days=15))
     assert r[runner.BREAK_COLUMNS[0]] == 10000
@@ -1585,6 +1608,92 @@ def test_smma_on_another_timeframe(tmp_path):
     assert r[runner.SMMA_COLUMNS[1]] == 97.5
     with pytest.raises(ValueError, match="Unsupported timeframe"):
         smma_journal(tmp_path, fetcher, smma_timeframe="W")
+
+
+# The trend into the S/R level, and countertrend trades
+
+# AUD_USD daily candles, each 10 pips high: down from 0.7000 to 0.6700 in 30
+# candles, then up 50 to 0.7195, just below the resistance at 0.7200 (its
+# area is a quarter of the 10-pip ATR, 0.71975-0.72025), until the day
+# before START
+def trend_walk(*points):
+    closes = [points[0]]
+    for target in points[1:]:
+        while abs(closes[-1] - target) > 0.00005:
+            step = 0.0010 if target > closes[-1] else -0.0010
+            if abs(target - closes[-1]) < 0.0010:
+                step = target - closes[-1]
+            closes.append(round(closes[-1] + step, 5))
+    return closes
+
+
+TREND_CLOSES = trend_walk(0.7000, 0.6700, 0.7195)
+
+
+def trend_candles(closes=TREND_CLOSES):
+    after = [0.7150] * 10
+    return candles([(c, c + 0.0005, c - 0.0005, c) for c in closes + after],
+                   start=START - dt.timedelta(days=len(closes)))
+
+
+TREND_SHORT = "t,AUD_USD,D,2019-04-15 21:00:00,short,0.7300,0.7350,0.7000,{sr}\n"
+
+
+def trend_journal(tmp_path, closes=TREND_CLOSES, sr="0.7200", **kwargs):
+    path = write_csv(tmp_path, TREND_SHORT.format(sr=sr), header=IC_HEADER)
+    kwargs = {"divergence": False, "ic": False, "cong": False,
+              "bounces": False, "smma": False, "reversal": False, **kwargs}
+    return run_journal(path, fetcher=offline_fetcher(trend_candles(closes)),
+                       **kwargs).iloc[0]
+
+
+def test_trend_columns(tmp_path):
+    r = trend_journal(tmp_path)
+    # from the 0.6700 low to the 0.7195 close, the last candle, whose high
+    # is the first to reach the area
+    assert r[runner.TREND_COLUMNS[0]] == 51
+    assert r[runner.TREND_COLUMNS[1]] == START - dt.timedelta(days=51)
+    assert r[runner.TREND_COLUMNS[2]] == 1
+    # no SR: nothing to look for
+    r = trend_journal(tmp_path, sr="")
+    assert all(pd.isna(r[c]) for c in runner.TREND_COLUMNS)
+
+
+def test_the_trend_starts_after_the_last_break(tmp_path):
+    # 3 closes above the area 20 candles before the start, then down to
+    # 0.7100 and up again: the trend can't start before the break
+    closes = TREND_CLOSES + trend_walk(0.7195, 0.7250)[1:] + [0.7250] * 2 \
+        + trend_walk(0.7250, 0.7100, 0.7195)[1:]
+    r = trend_journal(tmp_path, closes)
+    assert r[runner.BREAK_COLUMNS[0]] < 30
+    assert r[runner.TREND_COLUMNS[0]] < 30
+
+
+def test_countertrend_column(tmp_path, caplog):
+    from forex.countertrend import CountertrendParams
+
+    # never broken, a trend of 51 candles: countertrend if no divergence is
+    # needed, or with a trend of 52 needed, not
+    r = trend_journal(tmp_path, countertrend=CountertrendParams(divergence=False))
+    assert r[runner.COUNTERTREND_COLUMN] == "Y"
+    r = trend_journal(tmp_path, countertrend=CountertrendParams(
+        divergence=False, min_trend=52))
+    assert r[runner.COUNTERTREND_COLUMN] == "N"
+    # with the default settings it needs divergence, which is off here
+    r = trend_journal(tmp_path)
+    assert runner.COUNTERTREND_COLUMN not in r.index
+    assert "countertrend_calc left out: it needs divergence" in caplog.text
+    r = trend_journal(tmp_path, trend=False,
+                      countertrend=CountertrendParams(divergence=False))
+    assert not set(runner.TREND_COLUMNS) & set(r.index)
+    assert runner.COUNTERTREND_COLUMN not in r.index
+    assert "it needs trend" in caplog.text
+
+
+def test_no_countertrend(tmp_path):
+    r = trend_journal(tmp_path, divergence=True, countertrend=False)
+    assert runner.COUNTERTREND_COLUMN not in r.index
+    assert runner.TREND_COLUMNS[0] in r.index
 
 
 # Reversal after the SL

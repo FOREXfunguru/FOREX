@@ -27,24 +27,24 @@ def short(closes, **kwargs):
 
 
 def test_a_break_above_resistance():
-    b = short([BELOW] * 5 + [ABOVE] * 4 + [BELOW] * 6)
-    assert (b.first.time, b.last.time) == (T0 + DAY * 5, T0 + DAY * 8)
+    b = short([BELOW] * 5 + [ABOVE] * 6 + [BELOW] * 6)
+    assert (b.first.time, b.last.time) == (T0 + DAY * 5, T0 + DAY * 10)
 
 
 def test_the_most_recent_break():
-    b = short([ABOVE] * 3 + [BELOW] * 5 + [ABOVE] * 3 + [BELOW] * 2)
-    assert (b.first.time, b.last.time) == (T0 + DAY * 8, T0 + DAY * 10)
+    b = short([ABOVE] * 5 + [BELOW] * 5 + [ABOVE] * 5 + [BELOW] * 2)
+    assert (b.first.time, b.last.time) == (T0 + DAY * 10, T0 + DAY * 14)
 
 
 def test_a_short_poke_is_no_break():
-    # 2 closes above the area, after a clear break
-    b = short([ABOVE] * 3 + [BELOW] * 5 + [ABOVE] * 2 + [BELOW] * 2)
-    assert b.last.time == T0 + DAY * 2
-    assert short([BELOW] * 5 + [ABOVE] * 2 + [BELOW] * 2) is None
+    # 4 closes above the area, after a clear break: a false break
+    b = short([ABOVE] * 5 + [BELOW] * 5 + [ABOVE] * 4 + [BELOW] * 2)
+    assert b.last.time == T0 + DAY * 4
+    assert short([BELOW] * 5 + [ABOVE] * 4 + [BELOW] * 2) is None
 
 
 def test_the_closes_must_be_in_a_row():
-    assert short([ABOVE, ABOVE, BELOW, ABOVE, ABOVE, BELOW]) is None
+    assert short([ABOVE] * 3 + [BELOW] + [ABOVE] * 3 + [BELOW]) is None
 
 
 def test_closes_inside_the_area_or_wicks_are_no_break():
@@ -55,24 +55,24 @@ def test_closes_inside_the_area_or_wicks_are_no_break():
 
 
 def test_a_long_looks_below_support():
-    closes = [ABOVE] * 3 + [BELOW] * 3 + [ABOVE] * 4
+    closes = [ABOVE] * 3 + [BELOW] * 5 + [ABOVE] * 4
     b = find_last_break(candles(closes), SR, "long", "EUR_USD")
-    assert (b.first.time, b.last.time) == (T0 + DAY * 3, T0 + DAY * 5)
+    assert (b.first.time, b.last.time) == (T0 + DAY * 3, T0 + DAY * 7)
     assert find_last_break(candles([ABOVE] * 10), SR, "long", "EUR_USD") is None
 
 
 def test_runs_at_the_ends_count():
     # still beyond the level at the last candle
-    b = short([BELOW] * 5 + [ABOVE] * 3)
-    assert (b.first.time, b.last.time) == (T0 + DAY * 5, T0 + DAY * 7)
+    b = short([BELOW] * 5 + [ABOVE] * 5)
+    assert (b.first.time, b.last.time) == (T0 + DAY * 5, T0 + DAY * 9)
     # beyond it from the first candle
-    b = short([ABOVE] * 3 + [BELOW] * 5)
-    assert (b.first.time, b.last.time) == (T0, T0 + DAY * 2)
+    b = short([ABOVE] * 5 + [BELOW] * 5)
+    assert (b.first.time, b.last.time) == (T0, T0 + DAY * 4)
 
 
 def test_the_pip_size_follows_the_pair():
     # USD_JPY resistance at 150.00: the area is 149.90-150.10
-    closes = [149.50] * 3 + [150.08] * 3 + [149.50] * 3
+    closes = [149.50] * 3 + [150.08] * 5 + [149.50] * 3
     assert find_last_break(candles(closes), 150.0, "short", "USD_JPY") is None
     b = find_last_break(candles(closes), 150.0, "short", "USD_JPY",
                         BreakParams(sr_pips=5))
@@ -82,7 +82,7 @@ def test_the_pip_size_follows_the_pair():
 def test_settings():
     closes = [BELOW] * 5 + [ABOVE] * 2 + [BELOW] * 2
     assert short(closes, min_candles=2).first.time == T0 + DAY * 5
-    assert short([BELOW] * 5 + [INSIDE] * 3, sr_pips=0).first.time == T0 + DAY * 5
+    assert short([BELOW] * 5 + [INSIDE] * 5, sr_pips=0).first.time == T0 + DAY * 5
 
 
 def test_no_candles():
