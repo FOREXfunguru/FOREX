@@ -162,6 +162,13 @@ The settings of `find_trend` (see [The trend into the level](trading-journal.md#
 | `sr_atr` | `0.25` | half-width of the level's area, in ATRs: the price reaches the level when it gets this close to `SR`. In ATRs rather than pips, so the area is as narrow on a pair with small pips, like USD/THB, as on the others |
 | `max_retrace` | `0.618` | a pullback low that gave back at most this share of the rise (the fall, for a long) from the swing low before it is a retrace in the trend, not its start; `0` makes every pullback of `swing_atr` ATRs a new start |
 | `lookback` | `3000` | completed candles before a trade's start that `forex-journal` looks for the trend's start in; `find_trend` itself uses all the candles it's given |
+| `range_touches` | `2` | a range at the trend's start: the price touched a high (a low, for a long) at least this many times before leaving the range through it, and the trend starts where it left; `0` turns the rule off |
+| `range_swing_atr` | `2.0` | the touches are swing highs (lows) of this many ATRs ... |
+| `range_atr` | `1.0` | ... within this many ATRs of the first one |
+| `range_break_atr` | `0.25` | the price leaves the range with a close more than this many ATRs beyond the touched high (low) |
+| `range_candles` | `45` | a range lasts at least this many candles, from the trend's start to the close that leaves it |
+| `channel_touches` | `3` | no range if it was a pullback in a rising channel: the range's top and later swing highs (lows), this many in all, on a rising line, and the price inside that line and a parallel one through the trend's start; `0` turns the check off |
+| `channel_atr` | `0.25` | the highs (lows) are within this many ATRs of the line, and no close is further than this outside the channel |
 
 ## `CountertrendParams`: countertrend trades
 
@@ -172,6 +179,18 @@ The settings of `is_countertrend` (see [Countertrend trades](trading-journal.md#
 | `min_days` | `150` | the level last broke clearly at least this many days before the start |
 | `min_trend` | `50` | the trend into the level, up to its first test, is at least this many candles long, on the trade's timeframe |
 | `divergence` | `True` | a divergence at the start is needed, on the trade's timeframe or the daily chart |
+
+## `PullbackParams`: pullback trades
+
+The settings of `find_pullback` and `is_pullback` (see [Pullback trades](trading-journal.md#pullback-trades)), in `forex/pullback.py`. You pass an instance: `run_journal("trades.csv", pullback=PullbackParams(max_breaks=0))`. The trend's start uses the [`TrendParams`](#trendparams-the-trend-into-the-level) given as `trend`.
+
+| Name | Default | Used for |
+|---|---|---|
+| `line_atr` | `0.25` | a close more than this many ATRs beyond the trend line breaks it |
+| `on_line_atr` | `0.75` | the `SR` is on the trend line when it's within this many ATRs of it at the trade's start |
+| `max_retrace` | `0.35` | a pullback gives back at most this share of the trend, down to the `SR` for a long (up to it for a short) ... |
+| `max_breaks` | `5` | ... and closes beyond the trend line at most this many times after the trend's top |
+| `no_divergence` | `True` | no divergence is allowed at the start, on the trade's timeframe or the daily chart |
 
 ## `ReversalParams`: reversal after the SL
 

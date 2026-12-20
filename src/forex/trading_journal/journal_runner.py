@@ -41,6 +41,7 @@ from forex.countertrend import CountertrendParams, is_countertrend
 from forex.divergence import RSI_WARMUP, DivergenceParams, detect_divergence
 from forex.indecision import ICParams, find_ic
 from forex.params import clist_params, tjournal_params, trade_management_params
+from forex.pullback import Pullback, PullbackParams, find_pullback, is_pullback
 from forex.reversal import ReversalParams, find_reversal
 from forex.smma import SMMAParams, smma_distance
 from forex.trend import TrendParams, find_trend
@@ -133,6 +134,25 @@ TREND_COLUMNS = [f"trend_length{DIVERGENCE_SUFFIX}",
 # Column added by run_journal with countertrend=True: "Y" or "N", whether the
 # trade shows the signs of a countertrend one (see forex.countertrend)
 COUNTERTREND_COLUMN = f"countertrend{DIVERGENCE_SUFFIX}"
+
+# Columns added by run_journal with pullback=True: the trend the trade goes
+# with and its trend line (see forex.pullback): the trend's length in
+# candles, up to the trade's start; when it started, in the journal's time
+# zone; the share of it the price gave back at the SR; the two candle bodies
+# the trend line goes through, "<time> <price>; <time> <price>"; where the
+# line is at the start; the closes beyond it since the trend's top; and
+# whether the SR is on it, "Y" or "N"
+PULLBACK_COLUMNS = [f"pullback_trend_length{DIVERGENCE_SUFFIX}",
+                    f"pullback_trend_start{DIVERGENCE_SUFFIX}",
+                    f"retracement{DIVERGENCE_SUFFIX}",
+                    f"trend_line{DIVERGENCE_SUFFIX}",
+                    f"trend_line_price{DIVERGENCE_SUFFIX}",
+                    f"trend_line_breaks{DIVERGENCE_SUFFIX}",
+                    f"on_trend_line{DIVERGENCE_SUFFIX}"]
+
+# Column added by run_journal with pullback=True: "Y" or "N", whether the
+# trade shows the signs of a pullback one (see forex.pullback)
+PULLBACK_COLUMN = f"pullback{DIVERGENCE_SUFFIX}"
 
 # Columns added by run_journal with reversal=True, for trades that hit their
 # SL: how far, in pips, the price went past the trade's swing before turning
@@ -716,14 +736,16 @@ def _prefetch(df: pd.DataFrame, fetcher: CandleFetcher, strategy: str,
               breaks_timeframe: str = "D",
               smma: Optional[SMMAParams] = None,
               smma_timeframe: Optional[str] = None,
-              trend: Optional[TrendParams] = None) -> None:
+              trend: Optional[TrendParams] = None,
+              pullback_trend: Optional[TrendParams] = None) -> None:
     """Download every pair and timeframe the journal needs, merging the
     ranges of trades that are close in time into one download. With
-    'divergence', 'ic', 'bounces', 'breaks', 'smma' or 'trend', also the
-    candles before each start that detecting them needs; bounces on
-    'bounces_timeframe', or the trade's own, breaks on 'breaks_timeframe',
-    the SMMA on 'smma_timeframe', or the trade's own, and the trend on the
-    trade's own, with the last break before it."""
+    'divergence', 'ic', 'bounces', 'breaks', 'smma', 'trend' or
+    'pullback_trend', also the candles before each start that detecting
+    them needs; bounces on 'bounces_timeframe', or the trade's own, breaks
+    on 'breaks_timeframe', the SMMA on 'smma_timeframe', or the trade's own,
+    the trend on the trade's own, with the last break before it, and the
+    pullback's trend on the trade's own."""
     needed: Dict[Tuple[str, str], List[Tuple[datetime, datetime]]] = {}
     for _, row in df.iterrows():
         window = _window(_utc_start(row), row["timeframe"], expires, max_candles)
@@ -749,6 +771,9 @@ def _prefetch(df: pd.DataFrame, fetcher: CandleFetcher, strategy: str,
         if trend is not None and _row_sr(row) is not None:
             needed.setdefault((row["pair"], row["timeframe"]), []).append(
                 _trend_window(_utc_start(row), row["timeframe"], trend))
+        if pullback_trend is not None and _row_sr(row) is not None:
+            needed.setdefault((row["pair"], row["timeframe"]), []).append(
+                _trend_window(_utc_start(row), row["timeframe"], pullback_trend))
         if smma is not None:
             tf = smma_timeframe or row["timeframe"]
             needed.setdefault((row["pair"], tf), []).append(
@@ -1014,6 +1039,46 @@ def trend_at(row, fetcher: CandleFetcher,
     return trend.length, from_utc(trend.start.time, zone), trend.retests
 
 
+# The trend the trade goes with, for pullback trades
+
+def pullback_at(row, fetcher: CandleFetcher,
+                params: Optional[PullbackParams] = None,
+                trend: Optional[TrendParams] = None) -> Optional[Pullback]:
+    """The trend a loaded journal row's trade goes with and its trend line
+    (see forex.pullback), on the trade's timeframe, from the last 'lookback'
+    candles of 'trend' completed before the start. None if the row has no SR
+    or there are no candles before the start."""
+    trend = trend or TrendParams()
+    if _row_sr(row) is None:
+        return None
+    timeframe = row["timeframe"]
+    start, period = _utc_start(row), candle_period(timeframe)
+    w_start, w_end = _trend_window(start, timeframe, trend)
+    done = [c for c in fetcher.candles(row["pair"], timeframe, w_start, w_end).candles
+            if c.time + period <= start][-trend.lookback:]
+    return find_pullback(done, _row_sr(row), row["type"], params, trend)
+
+
+def _pullback_values(found: Optional[Pullback], pair: str,
+                     zone: ZoneInfo) -> tuple:
+    """PULLBACK_COLUMNS for a Pullback: prices with one more decimal than a
+    pip, times in 'zone'"""
+    if found is None:
+        return (None,) * len(PULLBACK_COLUMNS)
+    decimals = 1 - pip_location(pair)
+    retracement = (None if found.retracement is None
+                   else round(found.retracement, 3))
+    values = (found.length, from_utc(found.start.time, zone), retracement)
+    line = found.line
+    if line is None:
+        return values + (None,) * 4
+    points = "; ".join(f"{from_utc(c.time, zone):{BOUNCE_TIME_FORMAT}} {price:.{decimals}f}"
+                       for c, price in ((line.first, line.first_price),
+                                        (line.second, line.second_price)))
+    return values + (points, round(line.price, decimals), line.breaks,
+                     "Y" if line.on_line else "N")
+
+
 # The smoothed moving average at the start
 
 def _smma_window(start: datetime, timeframe: str,
@@ -1209,6 +1274,7 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                 smma_timeframe: Optional[str] = None,
                 trend: Union[bool, TrendParams] = True,
                 countertrend: Union[bool, CountertrendParams] = True,
+                pullback: Union[bool, PullbackParams] = True,
                 reversal: Union[bool, ReversalParams] = True) -> pd.DataFrame:
     """Replay every trade in a journal against OANDA prices.
 
@@ -1281,6 +1347,14 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                       'trend' and, if the settings ask for a divergence,
                       'divergence'; without them it's left out. False leaves
                       it out.
+        pullback: add PULLBACK_COLUMNS, the trend each trade goes with and
+                  its trend line, and PULLBACK_COLUMN, whether the trade
+                  shows the signs of a pullback one (see forex.pullback),
+                  with the default settings or those of a PullbackParams
+                  given here. The trend's start uses the settings of 'trend'
+                  (the defaults if it's False). PULLBACK_COLUMN needs
+                  'divergence' if the settings ask for none; without it,
+                  it's left out. False leaves them out.
         reversal: add REVERSAL_COLUMNS: for each trade that hit its SL,
                   whether the price then reversed and hit the TP (see
                   forex.reversal), with the default settings or those of a
@@ -1351,6 +1425,29 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                                    into it is 50 candles or more, and there
                                    was a divergence on the trade's timeframe
                                    or the daily chart; empty without an SR
+        and, with 'pullback', PULLBACK_COLUMNS and PULLBACK_COLUMN:
+            pullback_trend_length_calc candles from the start of the trend
+                                   the trade goes with, a rise for a long
+                                   and a fall for a short, to the trade's
+                                   start
+            pullback_trend_start_calc open time of the candle it started at
+            retracement_calc       share of the trend, from its start to its
+                                   top, the price gave back at the SR
+            trend_line_calc        the trend line: open times and prices of
+                                   the two candle bodies it goes through,
+                                   "<time> <price>; <time> <price>"
+            trend_line_price_calc  where the line is at the trade's start
+            trend_line_breaks_calc closes more than a quarter of an ATR
+                                   beyond the line since the trend's top
+            on_trend_line_calc     "Y" or "N": whether the SR is within 0.75
+                                   ATRs of the line at the start
+            pullback_calc          "Y" or "N": whether the price gave back
+                                   35% of the trend or less, broke its line
+                                   with 5 closes or fewer, and showed no
+                                   divergence on the trade's timeframe or the
+                                   daily chart
+        All are empty without an SR, and the trend line's without a rising
+        line through the bodies.
         and, with 'reversal', REVERSAL_COLUMNS, for trades that hit their SL:
             reversed_calc      pips the price went past the trade's swing
                                (the highest high, for a short, of the 5
@@ -1421,6 +1518,16 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
             j_logger.warning(f"countertrend_calc left out: it needs "
                              f"{', '.join(missing)}")
             ct_params = None
+    if isinstance(pullback, PullbackParams):
+        pb_params = pullback
+    else:
+        pb_params = PullbackParams() if pullback else None
+    pb_flag = pb_params is not None
+    if pb_flag and pb_params.no_divergence and div_params is None:
+        j_logger.warning("pullback_calc left out: it needs divergence")
+        pb_flag = False
+    # the pullback's trend starts as the trend into the level does
+    pb_trend = (trend_params or TrendParams()) if pb_params is not None else None
     if isinstance(reversal, ReversalParams):
         reversal_params = reversal
     else:
@@ -1437,7 +1544,7 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                   find_ic_with if (ic_params or cong_params) else None,
                   bounce_params, bounces_timeframe, break_params,
                   breaks_timeframe, smma_params, smma_timeframe,
-                  trend_params)
+                  trend_params, pb_trend)
         rows = [run_trade(row, fetcher, strategy, expires, max_candles, zone,
                           prices)
                 for _, row in df.iterrows()]
@@ -1490,6 +1597,19 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                     row.get(DIVERGENCE_COLUMNS[1]), ct_params)
                 row[COUNTERTREND_COLUMN] = (None if found is None
                                             else "Y" if found else "N")
+        if pb_params is not None:
+            for row, (_, journal_row) in zip(rows, df.iterrows()):
+                found = pullback_at(journal_row, fetcher, pb_params, pb_trend)
+                row.update(zip(PULLBACK_COLUMNS,
+                               _pullback_values(found, journal_row["pair"], zone)))
+                if pb_flag:
+                    flag = None if found is None else is_pullback(
+                        found.retracement,
+                        None if found.line is None else found.line.breaks,
+                        row.get(DIVERGENCE_COLUMNS[0]),
+                        row.get(DIVERGENCE_COLUMNS[1]), pb_params)
+                    row[PULLBACK_COLUMN] = (None if flag is None
+                                            else "Y" if flag else "N")
         if reversal_params is not None:
             # the SL hits are known now: download what comes after them
             _prefetch_reversals(df, rows, fetcher, reversal_params)
@@ -1523,6 +1643,8 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
              + (SMMA_COLUMNS if smma_params is not None else [])
              + (TREND_COLUMNS if trend_params is not None else [])
              + ([COUNTERTREND_COLUMN] if ct_params is not None else [])
+             + (PULLBACK_COLUMNS if pb_params is not None else [])
+             + ([PULLBACK_COLUMN] if pb_flag else [])
              + (REVERSAL_COLUMNS if reversal_params is not None else []))
     computed = pd.DataFrame(rows, index=df.index, columns=added)
     for col in added:
@@ -1534,6 +1656,9 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
         results[BREAK_COLUMNS[0]] = results[BREAK_COLUMNS[0]].astype("Int64")
     if trend_params is not None:
         for col in (TREND_COLUMNS[0], TREND_COLUMNS[2]):
+            results[col] = results[col].astype("Int64")
+    if pb_params is not None:
+        for col in (PULLBACK_COLUMNS[0], PULLBACK_COLUMNS[5]):
             results[col] = results[col].astype("Int64")
     results.attrs["timezone"] = zone.key
     results.attrs["prices"] = prices
@@ -1688,6 +1813,11 @@ def main(argv=None) -> int:
                         help="don't add the countertrend_calc column (whether "
                              "each trade shows the signs of a countertrend "
                              "one)")
+    parser.add_argument("--no-pullback", action="store_true",
+                        help="don't add the pullback_calc column (whether "
+                             "each trade shows the signs of a pullback one) "
+                             "nor the columns of the trend it goes with and "
+                             "its trend line")
     parser.add_argument("--no-reversal", action="store_true",
                         help="don't add the reversed_calc and "
                              "reversed_time_calc columns (whether each trade "
@@ -1764,6 +1894,7 @@ def _main(args) -> int:
                               trend=not args.no_trend,
                               countertrend=not (args.no_countertrend
                                                 or args.no_trend),
+                              pullback=not args.no_pullback,
                               reversal=not args.no_reversal)
     except (JournalError, OandaAuthError, OandaAPIError, FileNotFoundError,
             requests.exceptions.ConnectionError) as err:

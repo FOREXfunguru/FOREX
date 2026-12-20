@@ -86,6 +86,87 @@ def test_a_low_undercut_later_is_not_the_start():
     assert short(closes).start.c == 1.0500
 
 
+# A range at the start: up from 1.0500 to 1.0700, then 7 times down to
+# 1.0680 and back, before rising through 1.0700 to the level. The dips are
+# 30-pip swings with the wicks: they touch the range's top again, but are
+# too small for the 40-pip swings of the walk back
+CYCLE = [1.0690, 1.0680, 1.0690, 1.0700]
+RANGE = walk(1.0800, 1.0500, 1.0700) + CYCLE * 7 + walk(1.0700, 1.0995)[1:]
+LAST_DIP = LOW + 20 + 4 * 6 + 2     # the last 1.0680 close, before the break
+
+
+def test_a_range_at_the_start():
+    t = short(RANGE)
+    # the trend starts where the price left the range: at the lowest low
+    # between its last touch of 1.0700 and the close above it
+    assert t.start.time == T0 + H8 * LAST_DIP
+    assert t.start.l == pytest.approx(1.0675)
+    # up to the last candle, the first test
+    assert t.length == len(RANGE) - LAST_DIP
+    # without the rule, at the low before the rise
+    assert short(RANGE, range_touches=0).start.time == T0 + H8 * LOW
+
+
+def test_a_short_range_is_part_of_the_trend():
+    # two touches, but only 29 candles from the start to the break
+    closes = walk(1.0800, 1.0500, 1.0700) + CYCLE * 2 + walk(1.0700, 1.0995)[1:]
+    assert short(closes).start.time == T0 + H8 * LOW
+    assert short(closes, range_candles=20).start.time == T0 + H8 * (LOW + 26)
+
+
+def test_one_touch_is_no_range():
+    closes = walk(1.0800, 1.0500, 1.0700, 1.0680) + walk(1.0680, 1.0995)[1:]
+    assert short(closes, range_candles=0).start.time == T0 + H8 * LOW
+
+
+def test_a_higher_high_first_means_the_trend_went_on():
+    # up to 1.0700, then on to 1.0750, 5 ATRs above it, before going
+    # sideways: the range is a pause in the trend, not its start
+    closes = (walk(1.0800, 1.0500, 1.0700, 1.0680, 1.0750)
+              + [1.0740, 1.0730, 1.0740, 1.0750] * 7 + walk(1.0750, 1.0995)[1:])
+    assert short(closes, range_candles=0).start.time == T0 + H8 * LOW
+
+
+def channel(slope, x1, x2):
+    """The start of RANGE, but the dip after the touches goes down to
+    1.0600, and the price then touches a line rising 'slope' a candle from
+    the range's top, the 1.0705 high at LOW + 20: at x1 and x2, falling 20
+    pips after each (30 with the wicks: swings of 2 ATRs but not of 4),
+    before going on to the level"""
+    return walk(1.0800, 1.0500, 1.0700, 1.0670, 1.0695, 1.0600,
+                x1, round(x1 - 0.0020, 5), x2, round(x2 - 0.0020, 5), 1.0995)
+
+
+def test_a_rising_channel_is_no_range():
+    # 2 pips a candle: the highs at 1.0771 (candle 83) and 1.0781 (88) are on
+    # the line, and the dip to 1.0600 stays above the parallel line through
+    # the 1.0495 low, 0.0170 below it
+    closes = channel(0.0002, 1.0766, 1.0776)
+    assert short(closes).start.time == T0 + H8 * LOW
+    # with a fourth touch needed, or without the check, the range rule moves
+    # the start to the dip
+    dip = T0 + H8 * (LOW + 36)
+    assert short(closes, channel_touches=4).start.time == dip
+    assert short(closes, channel_touches=0).start.time == dip
+
+
+def test_a_dip_out_of_the_channel_is_a_range():
+    # 4 pips a candle: the lower line is at 1.0639 by the dip to 1.0600, which
+    # leaves the channel. The trend started again at the dip
+    closes = channel(0.0004, 1.0876, 1.0904)
+    assert short(closes).start.time == T0 + H8 * (LOW + 36)
+    assert short(closes).start.l == pytest.approx(1.0595)
+    # 3.9 ATRs below the line: with 4 allowed, it's in the channel
+    assert short(closes, channel_atr=4).start.time == T0 + H8 * LOW
+
+
+def test_a_range_at_the_start_of_a_fall():
+    mirrored = [round(2 * SR - c, 5) for c in RANGE]
+    t = find_trend(candles(mirrored), SR, "long")
+    assert t.start.time == T0 + H8 * LAST_DIP
+    assert t.start.h == pytest.approx(2 * SR - 1.0675)
+
+
 def test_the_trend_starts_after_since():
     # from candle 40 on, ten candles into the rise
     t = short(RISE, since=40)
@@ -135,7 +216,11 @@ def test_invalid_type():
 
 @pytest.mark.parametrize("kwargs", [{"swing_atr": 0}, {"atr_candles": 0},
                                     {"sr_atr": -1}, {"max_retrace": -0.1},
-                                    {"max_retrace": 1}, {"lookback": 0}])
+                                    {"max_retrace": 1}, {"lookback": 0},
+                                    {"range_touches": -1}, {"range_swing_atr": 0},
+                                    {"range_atr": -1}, {"range_break_atr": -1},
+                                    {"range_candles": -1}, {"channel_touches": -1},
+                                    {"channel_atr": -1}])
 def test_bad_settings(kwargs):
     with pytest.raises(ValueError):
         TrendParams(**kwargs)

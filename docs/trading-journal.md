@@ -153,6 +153,14 @@ The results file is your journal, with `id` and `pair` as its first two columns,
 | `trend_start_calc` | open time of the candle it started at, its lowest low for a short or highest high for a long, in the journal's time zone |
 | `retests_calc` | times the price reached the `SR` since then, each in a separate leg |
 | `countertrend_calc` | `Y` or `N`: whether the trade shows the [signs of a countertrend one](#countertrend-trades): the `SR` held 150 days or more, a trend into it of 50 candles or more, and a divergence on the trade's timeframe or the daily chart |
+| `pullback_trend_length_calc` | length, in candles of the trade's timeframe, of the [trend the trade goes with](#pullback-trades), a rise for a long and a fall for a short, up to the trade's start |
+| `pullback_trend_start_calc` | open time of the candle it started at, its lowest low for a long or highest high for a short, in the journal's time zone |
+| `retracement_calc` | the share of that trend, from its start to its top, the price gave back at the `SR`: 0.25 is a quarter |
+| `trend_line_calc` | the trend's line, through two candle bodies: their open times and prices, `<time> <price>; <time> <price>` |
+| `trend_line_price_calc` | where the line is at the trade's start |
+| `trend_line_breaks_calc` | closes more than a quarter of an ATR beyond the line since the trend's top |
+| `on_trend_line_calc` | `Y` or `N`: whether the `SR` is within 0.75 ATRs of the line at the start |
+| `pullback_calc` | `Y` or `N`: whether the trade shows the [signs of a pullback one](#pullback-trades): it gave back 35% of the trend or less, broke its line with 5 closes or fewer, and there was no divergence on the trade's timeframe or the daily chart |
 | `reversed_calc` | for a trade that hit its SL, whether the price then [reversed and hit the TP](#reversal-after-the-sl): how far it went past the trade's swing before turning, in pips, or `False`; empty for other trades |
 | `reversed_time_calc` | open time of the candle where it turned, in the journal's time zone |
 
@@ -341,11 +349,12 @@ For the short of 11 October 2018, after GBP/AUD's rally, the SMMA was 780 pips b
    - the price had reached the level before falling to it: that low is a pullback between tests of the level, and the trend began before the first test;
    - it's a **retrace**: it gave back no more than **61.8%** of the rise from the swing low before it, and the trend went on after it;
 3. the trend's start is the first low that is none of these: the lowest point before the price rose to the level;
-4. the trend's length runs from its start to the **first candle that reached the level**, both counted. The time the price then spent testing the level, its pullbacks and retests, isn't part of the trend. If it never reached the level, the length runs to the last candle before `start`.
+4. **a range at the start:** if the price then went sideways under a high it touched at least **twice** before rising through it, the trend starts where it left the range: at the lowest low between the last touch and the first close more than **a quarter of an ATR** above that high. The touches are swing highs of **2 ATRs** within **1 ATR** of the first one, and the range has to last at least **45 candles** from the start. If the price makes a high further above the first one before the range, the trend had already made progress: there's no range at its start. Nor is there one if the range was a pullback in a **rising channel**: the range's top and at least 2 later swing highs, one of them after the close that left the range, lie within **a quarter of an ATR** of a line that rose more than 1 ATR from the top to that close, and the price stayed between that line and a parallel one through the trend's start, closing no more than a quarter of an ATR outside them. If the price fell out of the channel, the trend started again where it left the range;
+5. the trend's length runs from its start to the **first candle that reached the level**, both counted. The time the price then spent testing the level, its pullbacks and retests, isn't part of the trend. If it never reached the level, the length runs to the last candle before `start`.
 
 The level is reached when the price gets within **a quarter of an ATR** of `SR`. On the H8 trades of two journals, that's a median of 9 pips, from 1.6 for ZAR/JPY and 4 for USD/THB to over 20 for GBP/JPY and CHF/JPY: a width in pips would be too wide on some pairs and too narrow on others. The walk never goes back past the [last clear break of the level](#days-since-the-level-broke): the price can't have started rising to a resistance while it was above it. When the price was beyond the level until the trade, `trend_length_calc` is 0. Without a break, it goes back up to 3000 candles.
 
-Hand-picked trend starts vary a lot, so the length doesn't often match one measured by hand: on 150 countertrend trades, 47 agree to within 5 candles or 10%, against 36 if every pullback of 4 ATRs started the trend again. Swings of 5 ATRs would make 50 agree, but would make `countertrend_calc` less accurate. The length does separate the setups: the median is 65 candles for countertrend trades, 10 for pullbacks and 25 for ranges. `retests_calc` matches 66 of 149 hand counts.
+Hand-picked trend starts vary a lot, so the length doesn't often match one measured by hand: on 150 countertrend trades, 47 agree to within 5 candles or 10%, against 36 if every pullback of 4 ATRs started the trend again. Swings of 5 ATRs would make 50 agree, but would make `countertrend_calc` less accurate. Without the channel check, the range rule would make 45 agree. With it, as many agree as without the rule, and the start is where it was picked by hand on the trades where the price ranged first. The length does separate the setups: the median is 60 candles for countertrend trades, 10 for pullbacks and 25 for ranges. `retests_calc` matches 66 of 149 hand counts.
 
 `--no-trend` (`trend=False` in Python) leaves the columns out, and `run_journal(..., trend=TrendParams(...))` uses other settings. The candles come in the same bulk downloads as the rest, one or two more requests per pair and timeframe.
 
@@ -378,12 +387,40 @@ The defaults favour being right over finding every countertrend trade. They were
 
 | Journal | Countertrend trades found | `Y` that are countertrend |
 |---|---|---|
-| chosen on (212 trades) | 52 of 82 | 88% |
-| checked on (176 trades) | 38 of 68 | 90% |
+| chosen on (212 trades) | 52 of 82 | 90% |
+| checked on (176 trades) | 36 of 68 | 90% |
 
 Without the trend length, the rule finds 62 and 47, right 79% and 84% of the time: the length mostly weeds out ranges. All the trades it marks `Y` wrongly were labelled ranges, none pullbacks.
 
 The cell is empty when the trade has no `SR`, or when neither divergence was `Y` and one couldn't be told. It needs the breaks, trend and divergence columns: without one of them it's left out, with a warning. `--no-countertrend` (`countertrend=False` in Python) leaves it out, and `run_journal(..., countertrend=CountertrendParams(...))` uses other settings, such as `min_days=300` to be right more often and find fewer, or `divergence=False`.
+
+### Pullback trades
+
+A pullback trade goes with the trend: a long buys at support after a rise pulled back to it, a short sells at resistance after a fall bounced up to it. The pullback columns measure that trend and its line, for a long (a short is the mirror image):
+
+1. **the trend:** its start is found as for [the trend into the level](#the-trend-into-the-level), walking back through the swing lows of 4 ATRs, retraces skipped, and moved to where the price left a range at its start, if there was one. The rule on tests of the level doesn't apply, and the walk can go back past the level's last break. `pullback_trend_length_calc` runs from that start to the trade's start;
+2. **its top:** the highest high since the start;
+3. **the retracement:** `retracement_calc` is the share of the rise, from the start's low to the top's high, that the price gives back down to the `SR`;
+4. **the trend line:** it goes through the bottoms of the candle bodies, the lower of their open and close. Stretched under the bodies from the start to the top like a rubber band, a line rests on a few of them and runs straight in between: no body is below any of its pieces. The trend line is the longest rising piece, the line the price kept to the longest. `trend_line_calc` gives the two bodies it goes through, and `trend_line_price_calc` where it is at the trade's start;
+5. **its breaks:** `trend_line_breaks_calc` counts the closes more than **a quarter of an ATR** below the line after the top. They're candles, not breaks: a break that lasts 6 candles counts 6;
+6. **on the line:** `on_trend_line_calc` is `Y` when the `SR` is within **0.75 ATRs** of the line at the trade's start.
+
+`pullback_calc` is `Y` when the trade shows three signs of a pullback:
+
+1. **a shallow pullback:** `retracement_calc` is **0.35** or less. On two journals whose setups were labelled by hand, pullbacks gave back a median of 32% of their trend, against 68% for ranges and 83% for countertrend trades;
+2. **the trend line held:** `trend_line_breaks_calc` is **5** or less;
+3. **no divergence:** neither `divergence_calc` nor `divergence_D_calc` is `Y`, a sign that the trend is ending.
+
+The defaults favour being right over finding every pullback:
+
+| Journal | Pullbacks found | `Y` that are pullbacks |
+|---|---|---|
+| 212 trades | 23 of 56 | 92% |
+| 176 trades | 22 of 45 | 96% |
+
+Without the line rule, it finds 32 and 26, right 89% and 76% of the time; without the divergence rule, 27 and 24, right 84% and 96%. The trades it marks `Y` wrongly were labelled ranges, and one a countertrend trade. On the hand-labelled pullbacks, `on_trend_line_calc` agrees with a hand note of whether the trade was entered on the trend line for 69% of them: 19 of the 22 it marks `Y` were, but it finds only 19 of the 45. Its line isn't always the one drawn by hand: when the price breaks a steep line and goes on, a trader may draw a flatter one from the same start through the new low. `pullback_trend_length_calc` agrees with the trend length measured by hand, to within 5 candles or 10%, on 32 of 94 pullbacks.
+
+The cells are empty when the trade has no `SR`, and the line's when the bodies from the start to the top have no rising line. `pullback_calc` is also empty when neither divergence was `Y` and one couldn't be told, and it needs the divergence columns: without them it's left out, with a warning. `--no-pullback` (`pullback=False` in Python) leaves the columns out, and `run_journal(..., pullback=PullbackParams(...))` uses other settings, such as `max_breaks=0` or `no_divergence=False`; the trend's start uses the settings of `trend`. The candles are the ones the trend into the level uses, so with its columns on there are no more requests.
 
 ### Reversal after the SL
 
