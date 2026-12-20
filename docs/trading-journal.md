@@ -161,6 +161,7 @@ The results file is your journal, with `id` and `pair` as its first two columns,
 | `trend_line_breaks_calc` | closes more than a quarter of an ATR beyond the line since the trend's top |
 | `on_trend_line_calc` | `Y` or `N`: whether the `SR` is within 0.75 ATRs of the line at the start |
 | `pullback_calc` | `Y` or `N`: whether the trade shows the [signs of a pullback one](#pullback-trades): it gave back 35% of the trend or less, broke its line with 5 closes or fewer, and there was no divergence on the trade's timeframe or the daily chart |
+| `range_calc` | `Y` or `N`: whether the trade shows the [signs of a range one](#range-trades): 3 bounces or more off the `SR`, more than 35% of the trend the trade goes with given back and its line broken more than 10 times, a trend into the `SR` shorter than 50 candles, and its last break less than 365 days before |
 | `reversed_calc` | for a trade that hit its SL, whether the price then [reversed and hit the TP](#reversal-after-the-sl): how far it went past the trade's swing before turning, in pips, or `False`; empty for other trades |
 | `reversed_time_calc` | open time of the candle where it turned, in the journal's time zone |
 
@@ -244,7 +245,7 @@ For a short, counting from the candle of 11 November 2026 at 14:00 UTC, the next
 
 The level's area is `SR` ± 10 pips, and a visit to it counts as a bounce when:
 
-1. **price comes from away:** it enters the area from the bounce side (from below, for a short), having closed more than 1 ATR beyond the area on that side since it was last on the other side. Price falling through the level and turning straight back isn't a bounce;
+1. **price comes from away:** it enters the area from the bounce side (from below, for a short), having closed more than 1 ATR beyond the area on that side, before the candle that enters it, since it was last on the other side. Price falling through the level and turning straight back isn't a bounce, nor is a candle that falls through it and closes far below;
 2. **it gets away again:** a close more than **1 ATR** beyond the area, on the bounce side, within **15 candles** of its last touch of the area. The visit lasts while the price keeps coming back into the area, so a level tested for days counts once;
 3. **the level holds:** a close more than **¾ ATR** beyond the far side of the area breaks the level and ends the visit. A smaller poke through it is part of the visit;
 4. **it stays away:** for the next **5 candles**, no close is back inside the area. Wicks may poke in.
@@ -421,6 +422,28 @@ The defaults favour being right over finding every pullback:
 Without the line rule, it finds 32 and 26, right 89% and 76% of the time; without the divergence rule, 27 and 24, right 84% and 96%. The trades it marks `Y` wrongly were labelled ranges, and one a countertrend trade. On the hand-labelled pullbacks, `on_trend_line_calc` agrees with a hand note of whether the trade was entered on the trend line for 69% of them: 19 of the 22 it marks `Y` were, but it finds only 19 of the 45. Its line isn't always the one drawn by hand: when the price breaks a steep line and goes on, a trader may draw a flatter one from the same start through the new low. `pullback_trend_length_calc` agrees with the trend length measured by hand, to within 5 candles or 10%, on 32 of 94 pullbacks.
 
 The cells are empty when the trade has no `SR`, and the line's when the bodies from the start to the top have no rising line. `pullback_calc` is also empty when neither divergence was `Y` and one couldn't be told, and it needs the divergence columns: without them it's left out, with a warning. `--no-pullback` (`pullback=False` in Python) leaves the columns out, and `run_journal(..., pullback=PullbackParams(...))` uses other settings, such as `max_breaks=0` or `no_divergence=False`; the trend's start uses the settings of `trend`. The candles are the ones the trend into the level uses, so with its columns on there are no more requests.
+
+### Range trades
+
+`range_calc` is `Y` when the trade's level has turned the price back several times, and the trade shows the signs of neither a pullback nor a countertrend one. For a long (a short is the mirror image):
+
+1. **bounces:** `bounces_calc` is **3** or more;
+2. **the rise before it has ended:** the price gave back more than **35%** of the trend the trade goes with (`retracement_calc`), and closed below its trend line more than **10** times since its top (`trend_line_breaks_calc`). A [pullback](#pullback-trades) gives back less and holds its line;
+3. **a short fall into the level:** `trend_length_calc` is less than **50** candles. A [countertrend](#countertrend-trades) trade's trend is longer;
+4. **the level is fairly new:** `days_since_break_calc` is less than **365**. Countertrend trades' levels have mostly held for longer.
+
+The defaults favour being right over finding every range trade. They were chosen on one journal whose setups were labelled by hand, and checked on another:
+
+| Journal | Range trades found | `Y` that are ranges |
+|---|---|---|
+| chosen on (212 trades) | 27 of 63 | 73% |
+| checked on (176 trades) | 22 of 55 | 73% |
+
+Most of the trades it marks `Y` wrongly, 12 of 18, were labelled countertrend trades with a short trend into the level. It never marks `Y` a trade that `pullback_calc` or `countertrend_calc` marks `Y`. With fewer signs it's right less often: without the line breaks, it finds 38 and 29, right 62% of the time on both; without the trend into the level, 28 and 29, right 60% and 57%.
+
+A divergence isn't one of the signs: one was found at the start of 46 of the 118 range trades. Requiring none finds 16 and 19, right 80% and 70% of the time.
+
+The cell is empty when the trade has no `SR`, and `N` when the trend the trade goes with has no line. It needs the bounces, breaks, trend and pullback columns: without one of them it's left out, with a warning, and `--no-bounces`, `--no-breaks`, `--no-trend` and `--no-pullback` leave it out too. `--no-range` (`range_setup=False` in Python) leaves it out, and `run_journal(..., range_setup=RangeParams(...))` uses other settings, such as `min_bounces=4`, or `no_divergence=True`, which needs the divergence columns.
 
 ### Reversal after the SL
 

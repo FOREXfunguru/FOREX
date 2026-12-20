@@ -12,8 +12,9 @@ The level's area (its HArea) is the S/R price +- 'sr_pips' pips. A visit
 counts as a bounce when:
 
 1. price enters the area from the bounce side (from below for a short),
-   having got more than 1 ATR away on that side since it was last beyond
-   the level, so it isn't just passing through after a break;
+   having got more than 1 ATR away on that side, before the candle that
+   enters it, since it was last beyond the level, so it isn't just passing
+   through after a break;
 2. it gets away again: a close more than 'away_atr' ATRs beyond the area, on
    the bounce side, within 'max_candles' candles of its last touch of the
    area. The visit lasts while price keeps coming back into the area;
@@ -140,11 +141,14 @@ def find_bounces(candles: List[Candle], sr: float, type: str, pair: str,
     while i < len(candles):
         c = candles[i]
         atr = atr_at(i)
-        if broke(c, atr):
-            established = False
-        elif away(c, atr):
-            established = True
+        # a visit needs the price to have got away before this candle: one
+        # that falls through the area and closes far below it (for a short)
+        # comes from the other side
         if not (last_side == 1 and established and enters(c)):
+            if broke(c, atr):
+                established = False
+            elif away(c, atr):
+                established = True
             s = side(c, atr)
             if s != 0:
                 last_side = s

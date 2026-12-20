@@ -367,7 +367,7 @@ def test_results_written(sample_csv, tmp_path, suffix):
     read = pd.read_csv if suffix == ".csv" else pd.read_excel
     # as written: pandas would read a lone boolean as 0.0 in a float column
     written = read(output, dtype={runner.REVERSAL_COLUMNS[0]: object})
-    assert list(written.columns[-31:]) == (runner.RESULT_COLUMNS
+    assert list(written.columns[-32:]) == (runner.RESULT_COLUMNS
                                            + runner.DIVERGENCE_COLUMNS
                                            + [runner.IC_COLUMN,
                                               runner.CONG_COLUMN]
@@ -377,7 +377,8 @@ def test_results_written(sample_csv, tmp_path, suffix):
                                            + runner.TREND_COLUMNS
                                            + [runner.COUNTERTREND_COLUMN]
                                            + runner.PULLBACK_COLUMNS
-                                           + [runner.PULLBACK_COLUMN]
+                                           + [runner.PULLBACK_COLUMN,
+                                              runner.RANGE_COLUMN]
                                            + runner.REVERSAL_COLUMNS)
     assert written["exit_reason"].tolist() == ["TP", "TP", "TP", "SL"]
     # on the trade's timeframe (H12 for the first trade, D for the others)
@@ -391,11 +392,12 @@ def test_results_written(sample_csv, tmp_path, suffix):
     # ICs; the CAD_JPY short goes sideways or up for 13 candles, but hits its
     # SL in the 2nd, which ends the window
     assert written[runner.CONG_COLUMN].tolist() == [0, 0, 0, 0]
-    # bounces off each SR in the 1000 candles before the start, and when
-    assert written[runner.BOUNCES_COLUMNS[0]].tolist() == [0, 3, 1, 4]
+    # bounces off each SR in the 1000 candles before the start, and when;
+    # NZD_USD crashed through its SR from above in October 2008, which is
+    # no bounce
+    assert written[runner.BOUNCES_COLUMNS[0]].tolist() == [0, 3, 0, 4]
     assert written[runner.BOUNCES_COLUMNS[1]].fillna("").tolist() == [
-        "", "11/10/2015 21:00; 07/01/2016 22:00; 28/01/2016 22:00",
-        "23/10/2008 21:00",
+        "", "11/10/2015 21:00; 07/01/2016 22:00; 28/01/2016 22:00", "",
         "31/08/2006 21:00; 08/10/2006 21:00; 25/10/2006 21:00; 15/04/2007 21:00"]
     # the last clear break of each SR: GBP_AUD last closed above 1.87074 on
     # the day of the Brexit vote; EUR_AUD's 3 closes below 1.54123 in June
@@ -449,6 +451,10 @@ def test_results_written(sample_csv, tmp_path, suffix):
     assert written[runner.PULLBACK_COLUMNS[5]].tolist() == [993, 23, 0, 11]
     assert written[runner.PULLBACK_COLUMNS[6]].tolist() == ["N", "N", "N", "N"]
     assert written[runner.PULLBACK_COLUMN].tolist() == ["N", "N", "Y", "N"]
+    # EUR_AUD's long: 3 bounces off a support broken 314 days before, a fall
+    # of 38 candles into it, and 87% of the rise before given back, its line
+    # broken 23 times. CAD_JPY's short has all that but a level never broken
+    assert written[runner.RANGE_COLUMN].tolist() == ["N", "Y", "N", "N"]
     # only the CAD_JPY short hit its SL, and the price didn't reverse to its TP
     reversed_ = written[runner.REVERSAL_COLUMNS[0]]
     # FALSE in Excel, False in a .csv file
@@ -1183,6 +1189,7 @@ def test_sample_journal_bidask(sample_csv, tmp_path, capsys):
     assert runner.COUNTERTREND_COLUMN not in results.columns
     assert not set(runner.PULLBACK_COLUMNS) & set(results.columns)
     assert runner.PULLBACK_COLUMN not in results.columns
+    assert runner.RANGE_COLUMN not in results.columns
 
 
 # RSI divergence at the start
@@ -1231,7 +1238,7 @@ def divergence_fetcher():
 def test_divergence_columns(tmp_path):
     fetcher = divergence_fetcher()
     results = divergence_journal(tmp_path, fetcher).set_index("id")
-    assert list(results.columns[-24:-22]) == runner.DIVERGENCE_COLUMNS
+    assert list(results.columns[-25:-23]) == runner.DIVERGENCE_COLUMNS
     got = {i: tuple(None if pd.isna(v) else v for v in row)
            for i, row in results[runner.DIVERGENCE_COLUMNS].iterrows()}
     assert got == {"short": ("Y", "N"),     # bearish divergence on H8 only
@@ -1265,14 +1272,16 @@ def test_no_divergence(tmp_path, monkeypatch):
     monkeypatch.setattr(runner.Connect, "query", fail)
     results = divergence_journal(tmp_path, fetcher, divergence=False)
     assert not set(runner.DIVERGENCE_COLUMNS) & set(results.columns)
-    # and no countertrend_calc or pullback_calc, which need divergence
-    assert list(results.columns[-27:]) == (runner.RESULT_COLUMNS
+    # and no countertrend_calc or pullback_calc, which need divergence;
+    # range_calc doesn't with its default settings
+    assert list(results.columns[-28:]) == (runner.RESULT_COLUMNS
                                            + [runner.IC_COLUMN, runner.CONG_COLUMN]
                                            + runner.BOUNCES_COLUMNS
                                            + runner.BREAK_COLUMNS
                                            + runner.SMMA_COLUMNS
                                            + runner.TREND_COLUMNS
                                            + runner.PULLBACK_COLUMNS
+                                           + [runner.RANGE_COLUMN]
                                            + runner.REVERSAL_COLUMNS)
 
 
@@ -1789,6 +1798,74 @@ def test_no_pullback(tmp_path):
     r = pullback_journal(tmp_path, pullback=False)
     assert not set(runner.PULLBACK_COLUMNS) & set(r.index)
     assert runner.PULLBACK_COLUMN not in r.index
+
+
+# Range trades
+
+# The short at 0.7200 of the trend tests, after a fall from 0.7300 to
+# 0.6700: the fall, the trend a short goes with, has ended. The rise of 51
+# candles into the level gave back 83% of it, closing above its line
+RANGE_CLOSES = trend_walk(0.7300, 0.6700, 0.7195)
+
+
+def test_range_column(tmp_path):
+    from forex.range_setup import RangeParams
+
+    r = trend_journal(tmp_path, RANGE_CLOSES, bounces=True)
+    assert r[runner.TREND_COLUMNS[0]] == 51
+    assert r[runner.PULLBACK_COLUMNS[2]] == 0.828
+    assert r[runner.PULLBACK_COLUMNS[5]] > 10
+    # the level broke when the fall went through it, 103 days before; but
+    # there are no bounces and the rise into it is too long: no range
+    assert r[runner.BREAK_COLUMNS[0]] == 103
+    assert r[runner.BOUNCES_COLUMNS[0]] == 0
+    assert r[runner.RANGE_COLUMN] == "N"
+    # with no bounces needed and a rise of 52 candles allowed, a range
+    r = trend_journal(tmp_path, RANGE_CLOSES, bounces=True,
+                      range_setup=RangeParams(min_bounces=0, max_trend=52))
+    assert r[runner.RANGE_COLUMN] == "Y"
+    # but not if more of the fall has to be given back
+    r = trend_journal(tmp_path, RANGE_CLOSES, bounces=True,
+                      range_setup=RangeParams(min_bounces=0, max_trend=52,
+                                              min_retrace=0.9))
+    assert r[runner.RANGE_COLUMN] == "N"
+    # no SR: nothing to tell
+    r = trend_journal(tmp_path, RANGE_CLOSES, sr="", bounces=True)
+    assert pd.isna(r[runner.RANGE_COLUMN])
+
+
+def test_range_needs_its_columns(tmp_path, caplog):
+    from forex.range_setup import RangeParams
+
+    # bounces are off in trend_journal
+    assert runner.RANGE_COLUMN not in trend_journal(tmp_path).index
+    assert "range_calc left out: it needs bounces" in caplog.text
+    r = trend_journal(tmp_path, bounces=True, pullback=False)
+    assert runner.RANGE_COLUMN not in r.index
+    assert "range_calc left out: it needs pullback" in caplog.text
+    # and divergence, with no divergence allowed
+    r = trend_journal(tmp_path, bounces=True,
+                      range_setup=RangeParams(no_divergence=True))
+    assert runner.RANGE_COLUMN not in r.index
+    assert "range_calc left out: it needs divergence" in caplog.text
+
+
+def test_no_range(tmp_path):
+    r = trend_journal(tmp_path, bounces=True, range_setup=False)
+    assert runner.RANGE_COLUMN not in r.index
+    assert runner.PULLBACK_COLUMNS[0] in r.index
+
+
+def test_cli_no_range(sample_csv, tmp_path, caplog):
+    output = tmp_path / "out.csv"
+    assert main([str(sample_csv), "-o", str(output), "--no-range"]) == 0
+    written = pd.read_csv(output)
+    assert runner.RANGE_COLUMN not in written.columns
+    assert runner.PULLBACK_COLUMN in written.columns
+    # left out without a warning when a column it needs is
+    assert main([str(sample_csv), "-o", str(output), "--no-pullback"]) == 0
+    assert runner.RANGE_COLUMN not in pd.read_csv(output).columns
+    assert "range_calc left out" not in caplog.text
 
 
 # Reversal after the SL

@@ -85,6 +85,18 @@ def test_price_must_come_from_away():
     assert len(short(rows + BOUNCE)) == 1
 
 
+def test_falling_through_the_area_is_no_bounce():
+    # from above the level, down to just below the area, then a candle that
+    # wicks back into it and closes 15 pips below: that close gets away, but
+    # the price came from above, not from away below
+    cs = candles([(1.0030, 1.0035)] * 14 + [(0.9980, 0.9985)] * 2
+                 + [(0.9970, 0.9975)] + STAY)
+    tall = cs[16]
+    cs[16] = Candle(time=tall.time.isoformat(), o=0.9985, h=0.9992, l=0.9970,
+                    c=0.9975)
+    assert find_bounces(cs, SR, "short", "EUR_USD") == []
+
+
 def test_it_must_stay_away():
     # a close back inside the area within 5 candles cancels the bounce
     rows = WARM + APPROACH + [TOUCH, TOP, FALL, AWAY, (0.9970, 0.9975),
