@@ -367,7 +367,7 @@ def test_results_written(sample_csv, tmp_path, suffix):
     read = pd.read_csv if suffix == ".csv" else pd.read_excel
     # as written: pandas would read a lone boolean as 0.0 in a float column
     written = read(output, dtype={runner.REVERSAL_COLUMNS[0]: object})
-    assert list(written.columns[-23:]) == (runner.RESULT_COLUMNS
+    assert list(written.columns[-31:]) == (runner.RESULT_COLUMNS
                                            + runner.DIVERGENCE_COLUMNS
                                            + [runner.IC_COLUMN,
                                               runner.CONG_COLUMN]
@@ -376,6 +376,8 @@ def test_results_written(sample_csv, tmp_path, suffix):
                                            + runner.SMMA_COLUMNS
                                            + runner.TREND_COLUMNS
                                            + [runner.COUNTERTREND_COLUMN]
+                                           + runner.PULLBACK_COLUMNS
+                                           + [runner.PULLBACK_COLUMN]
                                            + runner.REVERSAL_COLUMNS)
     assert written["exit_reason"].tolist() == ["TP", "TP", "TP", "SL"]
     # on the trade's timeframe (H12 for the first trade, D for the others)
@@ -426,6 +428,27 @@ def test_results_written(sample_csv, tmp_path, suffix):
     # EUR_AUD's trend is 38 candles, short of 50, NZD_USD broke its SR 17
     # days before, and CAD_JPY has no divergence
     assert written[runner.COUNTERTREND_COLUMN].tolist() == ["Y", "N", "N", "N"]
+    # the trend each trade goes with, up to its start: for the GBP_AUD short,
+    # the fall from before the Brexit vote, 65% of which the rally to its SR
+    # gave back, and whose line is long broken, falling below zero by 2018;
+    # NZD_USD's short rally gave back 26% of the 2008 crash, without
+    # breaking its trend line: the only pullback
+    assert written[runner.PULLBACK_COLUMNS[0]].tolist() == [1234, 131, 100, 161]
+    assert pd.to_datetime(written[runner.PULLBACK_COLUMNS[1]]).dt.strftime(
+        "%Y-%m-%d %H:%M").tolist() == ["2016-05-25 21:00", "2018-06-03 21:00",
+                                       "2008-07-14 21:00", "2006-10-25 21:00"]
+    assert written[runner.PULLBACK_COLUMNS[2]].tolist() == [0.649, 0.874, 0.261,
+                                                            0.991]
+    assert written[runner.PULLBACK_COLUMNS[3]].tolist() == [
+        "30/05/2016 21:00 2.03796; 14/09/2016 21:00 1.77177",
+        "04/06/2018 21:00 1.52949; 19/08/2018 21:00 1.56330",
+        "16/07/2008 21:00 0.77165; 28/09/2008 21:00 0.68480",
+        "25/10/2006 21:00 105.995; 22/02/2007 22:00 104.595"]
+    assert written[runner.PULLBACK_COLUMNS[4]].tolist() == [-0.08465, 1.61088,
+                                                            0.63866, 103.888]
+    assert written[runner.PULLBACK_COLUMNS[5]].tolist() == [993, 23, 0, 11]
+    assert written[runner.PULLBACK_COLUMNS[6]].tolist() == ["N", "N", "N", "N"]
+    assert written[runner.PULLBACK_COLUMN].tolist() == ["N", "N", "Y", "N"]
     # only the CAD_JPY short hit its SL, and the price didn't reverse to its TP
     reversed_ = written[runner.REVERSAL_COLUMNS[0]]
     # FALSE in Excel, False in a .csv file
@@ -1145,11 +1168,12 @@ def test_prices_validation(tmp_path):
 
 def test_sample_journal_bidask(sample_csv, tmp_path, capsys):
     output = tmp_path / "out.csv"
-    # without divergence, the IC, congestion, bounces, breaks, the SMMA and
-    # the trend, which use mid prices only
+    # without divergence, the IC, congestion, bounces, breaks, the SMMA, the
+    # trend and the pullback, which use mid prices only
     assert main([str(sample_csv), "-o", str(output), "--prices", "bidask",
                  "--no-divergence", "--no-ic", "--no-cong", "--no-bounces",
-                 "--no-breaks", "--no-smma", "--no-trend"]) == 0
+                 "--no-breaks", "--no-smma", "--no-trend",
+                 "--no-pullback"]) == 0
     assert "prices are bid/ask" in capsys.readouterr().out
     results = pd.read_csv(output)
     assert results["exit_reason"].tolist() == ["TP", "TP", "TP", "SL"]
@@ -1157,6 +1181,8 @@ def test_sample_journal_bidask(sample_csv, tmp_path, capsys):
     assert not set(runner.SMMA_COLUMNS) & set(results.columns)
     assert not set(runner.TREND_COLUMNS) & set(results.columns)
     assert runner.COUNTERTREND_COLUMN not in results.columns
+    assert not set(runner.PULLBACK_COLUMNS) & set(results.columns)
+    assert runner.PULLBACK_COLUMN not in results.columns
 
 
 # RSI divergence at the start
@@ -1205,7 +1231,7 @@ def divergence_fetcher():
 def test_divergence_columns(tmp_path):
     fetcher = divergence_fetcher()
     results = divergence_journal(tmp_path, fetcher).set_index("id")
-    assert list(results.columns[-16:-14]) == runner.DIVERGENCE_COLUMNS
+    assert list(results.columns[-24:-22]) == runner.DIVERGENCE_COLUMNS
     got = {i: tuple(None if pd.isna(v) else v for v in row)
            for i, row in results[runner.DIVERGENCE_COLUMNS].iterrows()}
     assert got == {"short": ("Y", "N"),     # bearish divergence on H8 only
@@ -1239,13 +1265,14 @@ def test_no_divergence(tmp_path, monkeypatch):
     monkeypatch.setattr(runner.Connect, "query", fail)
     results = divergence_journal(tmp_path, fetcher, divergence=False)
     assert not set(runner.DIVERGENCE_COLUMNS) & set(results.columns)
-    # and no countertrend_calc, which needs divergence
-    assert list(results.columns[-20:]) == (runner.RESULT_COLUMNS
+    # and no countertrend_calc or pullback_calc, which need divergence
+    assert list(results.columns[-27:]) == (runner.RESULT_COLUMNS
                                            + [runner.IC_COLUMN, runner.CONG_COLUMN]
                                            + runner.BOUNCES_COLUMNS
                                            + runner.BREAK_COLUMNS
                                            + runner.SMMA_COLUMNS
                                            + runner.TREND_COLUMNS
+                                           + runner.PULLBACK_COLUMNS
                                            + runner.REVERSAL_COLUMNS)
 
 
@@ -1694,6 +1721,74 @@ def test_no_countertrend(tmp_path):
     r = trend_journal(tmp_path, divergence=True, countertrend=False)
     assert runner.COUNTERTREND_COLUMN not in r.index
     assert runner.TREND_COLUMNS[0] in r.index
+
+
+# Pullback trades
+
+# The staircase of tests/forex/test_pullback.py on daily candles: down from
+# 0.7000 to 0.6700, then 60 pips up and 20 down, five times, up to 0.6960 and
+# back to 0.6940, on the trend line through the dips. The long buys at
+# 0.6945, where the line is at the start
+PULLBACK_CLOSES = trend_walk(0.7000, 0.6700, 0.6760, 0.6740, 0.6800, 0.6780,
+                             0.6840, 0.6820, 0.6880, 0.6860, 0.6920, 0.6900,
+                             0.6960, 0.6940)
+PULLBACK_LONG = "p,AUD_USD,D,2019-04-15 21:00:00,long,0.6945,0.6900,0.7100,{sr}\n"
+
+
+def pullback_journal(tmp_path, sr="0.6945", **kwargs):
+    path = write_csv(tmp_path, PULLBACK_LONG.format(sr=sr), header=IC_HEADER)
+    kwargs = {"divergence": False, "ic": False, "cong": False,
+              "bounces": False, "smma": False, "reversal": False, **kwargs}
+    fetcher = offline_fetcher(trend_candles(PULLBACK_CLOSES))
+    return run_journal(path, fetcher=fetcher, **kwargs).iloc[0]
+
+
+def test_pullback_columns(tmp_path, caplog):
+    from forex.pullback import PullbackParams
+
+    r = pullback_journal(tmp_path)
+    # from the 0.6700 low, 49 candles before the start
+    assert r[runner.PULLBACK_COLUMNS[0]] == 49
+    assert r[runner.PULLBACK_COLUMNS[1]] == START - dt.timedelta(days=49)
+    # 20 of the 270 pips from the low to the top given back
+    assert r[runner.PULLBACK_COLUMNS[2]] == 0.074
+    # through the bodies of the low and of the last dip, 9 days before the
+    # start, and at the SR on the start's day
+    low, dip = (f"{START - dt.timedelta(days=d):%d/%m/%Y %H:%M}" for d in (49, 9))
+    assert r[runner.PULLBACK_COLUMNS[3]] == f"{low} 0.67000; {dip} 0.69000"
+    assert r[runner.PULLBACK_COLUMNS[4]] == 0.6945
+    assert r[runner.PULLBACK_COLUMNS[5]] == 0
+    assert r[runner.PULLBACK_COLUMNS[6]] == "Y"
+    # with the default settings pullback_calc needs divergence, off here
+    assert runner.PULLBACK_COLUMN not in r.index
+    assert "pullback_calc left out: it needs divergence" in caplog.text
+    r = pullback_journal(tmp_path, pullback=PullbackParams(no_divergence=False))
+    assert r[runner.PULLBACK_COLUMN] == "Y"
+    # bought 95 pips below the line: 43% of the trend given back
+    r = pullback_journal(tmp_path, sr="0.6850",
+                         pullback=PullbackParams(no_divergence=False))
+    assert r[runner.PULLBACK_COLUMNS[2]] == 0.426
+    assert r[runner.PULLBACK_COLUMNS[6]] == "N"
+    assert r[runner.PULLBACK_COLUMN] == "N"
+    # no SR: nothing to measure
+    r = pullback_journal(tmp_path, sr="",
+                         pullback=PullbackParams(no_divergence=False))
+    assert all(pd.isna(r[c]) for c in runner.PULLBACK_COLUMNS + [runner.PULLBACK_COLUMN])
+
+
+def test_pullback_without_the_trend_columns(tmp_path):
+    from forex.pullback import PullbackParams
+
+    r = pullback_journal(tmp_path, trend=False,
+                         pullback=PullbackParams(no_divergence=False))
+    assert not set(runner.TREND_COLUMNS) & set(r.index)
+    assert r[runner.PULLBACK_COLUMN] == "Y"
+
+
+def test_no_pullback(tmp_path):
+    r = pullback_journal(tmp_path, pullback=False)
+    assert not set(runner.PULLBACK_COLUMNS) & set(r.index)
+    assert runner.PULLBACK_COLUMN not in r.index
 
 
 # Reversal after the SL

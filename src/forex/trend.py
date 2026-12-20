@@ -17,7 +17,21 @@ started, for a short (a long is the mirror image):
 3. **the trend's start** is the first low that is none of these: the lowest
    point before the price rose to the level. If there's none, it's the
    lowest low of the candles;
-4. **the trend's length** runs from its start to the first candle that
+4. **a range at the start:** if the price then went sideways under a high
+   it touched at least 'range_touches' times before rising through it, the
+   trend starts where it left the range: at the lowest low between the
+   last touch and the first close more than 'range_break_atr' ATRs above
+   that high. The touches are swing highs of 'range_swing_atr' ATRs within
+   'range_atr' ATRs of the first one, and the range has to last at least
+   'range_candles' candles from the start. A swing high further above the
+   first one means the trend made progress first: there's no range at its
+   start. Nor is there one if the range was a pullback in a rising channel:
+   if its top and later swing highs, at least 'channel_touches' in all and
+   one after the close that left it, lie within 'channel_atr' ATRs of a
+   line that rose more than 'range_atr' ATRs from the top to that close,
+   and the price stayed between that line and a parallel one through the
+   trend's start, closing no further than 'channel_atr' ATRs outside them;
+5. **the trend's length** runs from its start to the first candle that
    reached the level: the time the price then spent testing the level isn't
    part of the trend.
 
@@ -63,6 +77,28 @@ class TrendParams:
     # completed candles before a trade's start that forex-journal looks for
     # the trend's start in; find_trend itself uses all the candles it's given
     lookback: int = 3000
+    # a range at the trend's start: the price touched a high (a low, for a
+    # long) at least this many times before leaving the range through it,
+    # and the trend starts where it left; 0 turns the rule off
+    range_touches: int = 2
+    # the touches are swing highs (lows) of this many ATRs ...
+    range_swing_atr: float = 2.0
+    # ... within this many ATRs of the first one
+    range_atr: float = 1.0
+    # the price leaves the range with a close more than this many ATRs
+    # beyond the touched high (low)
+    range_break_atr: float = 0.25
+    # a range lasts at least this many candles, from the trend's start to the
+    # close that leaves it
+    range_candles: int = 45
+    # no range if it was a pullback in a rising channel: the range's top and
+    # later swing highs (lows), this many in all, on a rising line, and the
+    # price inside that line and a parallel one through the trend's start;
+    # 0 turns the check off
+    channel_touches: int = 3
+    # the highs (lows) are within this many ATRs of the line, and no close
+    # is further than this outside the channel
+    channel_atr: float = 0.25
 
     def __post_init__(self):
         if self.swing_atr <= 0:
@@ -76,6 +112,20 @@ class TrendParams:
                              f"got {self.max_retrace}")
         if self.lookback < 1:
             raise ValueError(f"lookback must be at least 1, got {self.lookback}")
+        if self.range_touches < 0:
+            raise ValueError(f"range_touches can't be negative, got {self.range_touches}")
+        if self.range_swing_atr <= 0:
+            raise ValueError(f"range_swing_atr must be positive, got {self.range_swing_atr}")
+        if self.range_atr < 0:
+            raise ValueError(f"range_atr can't be negative, got {self.range_atr}")
+        if self.range_break_atr < 0:
+            raise ValueError(f"range_break_atr can't be negative, got {self.range_break_atr}")
+        if self.range_candles < 0:
+            raise ValueError(f"range_candles can't be negative, got {self.range_candles}")
+        if self.channel_touches < 0:
+            raise ValueError(f"channel_touches can't be negative, got {self.channel_touches}")
+        if self.channel_atr < 0:
+            raise ValueError(f"channel_atr can't be negative, got {self.channel_atr}")
 
 
 @dataclass
@@ -133,6 +183,100 @@ def _gave_back(highs: List[float], lows: List[float], prev: int,
     return (top - lows[low]) / rise if rise > 0 else 1.0
 
 
+def _walk_back(highs: List[float], lows: List[float], swing_lows: List[int],
+               max_retrace: float, edge: Optional[float] = None) -> int:
+    """Where a rise to the last candle started: walking back through the
+    swing lows, the first that the price didn't go under later, that isn't
+    a retrace (a low giving back at most 'max_retrace' of the rise from the
+    swing low before it) and, with an 'edge', that the price didn't fall to
+    after reaching it, as a pullback between tests of the level. The lowest
+    low if no swing low is any of that."""
+    # the lowest low after each candle, to tell whether a low was undercut
+    n = len(lows)
+    lowest_after = [float("inf")] * (n + 1)
+    for i in range(n - 1, -1, -1):
+        lowest_after[i] = min(lows[i], lowest_after[i + 1])
+    for k in range(len(swing_lows) - 1, -1, -1):
+        i = swing_lows[k]
+        if lows[i] > lowest_after[i + 1]:
+            continue            # a lower low came later
+        before = swing_lows[k - 1] if k > 0 else 0
+        if edge is not None and max(highs[before:i + 1]) >= edge:
+            continue            # a pullback between tests of the level
+        if k > 0 and _gave_back(highs, lows, before, i) <= max_retrace:
+            continue            # a retrace in the trend
+        return i
+    return min(range(n), key=lambda i: lows[i])
+
+
+def _in_channel(highs: List[float], lows: List[float], closes: List[float],
+                tops: List[int], start: int, top: int, left: int, end: int,
+                atr: float, p: TrendParams) -> bool:
+    """Whether a range at the start of a rise from 'start' was a pullback in
+    a rising channel: its 'top' and later swing highs ('tops', in order), one
+    of them at or after the close that left the range ('left') and none
+    after 'end', on a line that rose more than a touch of the range from
+    'top' to 'left'; and the price inside that line and a parallel one
+    through 'start'."""
+    tol = p.channel_atr * atr
+    for j in tops:
+        if j < left or j > end:
+            continue
+        slope = (highs[j] - highs[top]) / (j - top)
+        # a line that rose no more than that is the range's top itself
+        if slope * (left - top) <= p.range_atr * atr:
+            continue
+
+        def line(i: int) -> float:
+            return highs[top] + slope * (i - top)
+
+        width = line(start) - lows[start]
+        if any(closes[i] > line(i) + tol for i in range(top, j + 1)):
+            continue
+        if any(closes[i] < line(i) - width - tol for i in range(start, j + 1)):
+            continue
+        on = sum(1 for i in tops if top <= i <= j and abs(highs[i] - line(i)) <= tol)
+        if on >= p.channel_touches:
+            return True
+    return False
+
+
+def _left_range(highs: List[float], lows: List[float], closes: List[float],
+                start: int, end: int, atr: float, p: TrendParams) -> int:
+    """Where a rise from 'start' left a range it began in, scanning the
+    candles up to 'end' in order: the lowest low between the range's last
+    touch and the close that left it. 'start' if there was no range, or if
+    it was a pullback in a rising channel."""
+    if p.range_touches == 0 or end - start < 2:
+        return start
+    found = swings(highs[start:end + 1], lows[start:end + 1],
+                   p.range_swing_atr * atr)
+    order = [start + i for i, kind in found if kind == 1]
+    tops = set(order)
+    first = ceiling = None
+    touches: List[int] = []
+    for i in range(start, end + 1):
+        if (len(touches) >= p.range_touches
+                and closes[i] > ceiling + p.range_break_atr * atr):
+            if i - start < p.range_candles:
+                return start        # too short to be a range
+            top = max(touches, key=lambda j: highs[j])
+            if p.channel_touches and _in_channel(highs, lows, closes, order,
+                                                 start, top, i, end, atr, p):
+                return start
+            return min(range(touches[-1], i + 1), key=lambda j: lows[j])
+        if i in tops:
+            if first is None:
+                first = ceiling = highs[i]
+                touches = [i]
+            elif highs[i] > first + p.range_atr * atr:
+                return start        # a higher high: the trend went on
+            elif highs[i] >= ceiling - p.range_atr * atr:
+                touches.append(i)
+                ceiling = max(ceiling, highs[i])
+    return start
+
+
 def find_trend(candles: List[Candle], sr: float, type: str,
                params: Optional[TrendParams] = None,
                since: int = 0) -> Optional[Trend]:
@@ -164,33 +308,19 @@ def find_trend(candles: List[Candle], sr: float, type: str,
     # a long is the mirror image of a short: work on negated prices
     if type == "short":
         highs, lows = [c.h for c in window], [c.l for c in window]
+        closes = [c.c for c in window]
         edge = sr - p.sr_atr * atr
     else:
         highs, lows = [-c.l for c in window], [-c.h for c in window]
+        closes = [-c.c for c in window]
         edge = -(sr + p.sr_atr * atr)
     found = swings(highs, lows, p.swing_atr * atr)
     swing_lows = [i for i, kind in found if kind == -1]
-
-    # the lowest low after each candle, to tell whether a low was undercut
     n = len(window)
-    lowest_after = [float("inf")] * (n + 1)
-    for i in range(n - 1, -1, -1):
-        lowest_after[i] = min(lows[i], lowest_after[i + 1])
-
-    start = None
-    for k in range(len(swing_lows) - 1, -1, -1):
-        i = swing_lows[k]
-        if lows[i] > lowest_after[i + 1]:
-            continue            # a lower low came later
-        before = swing_lows[k - 1] if k > 0 else 0
-        if max(highs[before:i + 1]) >= edge:
-            continue            # a pullback between tests of the level
-        if k > 0 and _gave_back(highs, lows, before, i) <= p.max_retrace:
-            continue            # a retrace in the trend
-        start = i
-        break
-    if start is None:
-        start = min(range(n), key=lambda i: lows[i])
+    start = _walk_back(highs, lows, swing_lows, p.max_retrace, edge)
+    # a range at the start, before the first test of the level
+    first_test = next((i for i in range(start, n) if highs[i] >= edge), n - 1)
+    start = _left_range(highs, lows, closes, start, first_test, atr, p)
 
     # the tests of the level: legs up from the start that reached its area.
     # Each confirmed swing high ends one; the last leg may still be going.

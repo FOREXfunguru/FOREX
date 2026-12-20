@@ -14,8 +14,8 @@ trend is ending:
 
 The defaults favour being right over finding every countertrend trade. On
 two journals whose setups were labelled by hand, they were chosen on one,
-where 88% of the trades they flag are countertrend ones, and they find 52
-of its 82; on the other, 90%, finding 38 of 68.
+where 90% of the trades they flag are countertrend ones, and they find 52
+of its 82; on the other, 90%, finding 36 of 68.
 """
 from dataclasses import dataclass
 from typing import Optional
