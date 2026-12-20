@@ -42,6 +42,7 @@ from forex.divergence import RSI_WARMUP, DivergenceParams, detect_divergence
 from forex.indecision import ICParams, find_ic
 from forex.params import clist_params, tjournal_params, trade_management_params
 from forex.pullback import Pullback, PullbackParams, find_pullback, is_pullback
+from forex.range_setup import RangeParams, is_range
 from forex.reversal import ReversalParams, find_reversal
 from forex.smma import SMMAParams, smma_distance
 from forex.trend import TrendParams, find_trend
@@ -153,6 +154,10 @@ PULLBACK_COLUMNS = [f"pullback_trend_length{DIVERGENCE_SUFFIX}",
 # Column added by run_journal with pullback=True: "Y" or "N", whether the
 # trade shows the signs of a pullback one (see forex.pullback)
 PULLBACK_COLUMN = f"pullback{DIVERGENCE_SUFFIX}"
+
+# Column added by run_journal with range_setup=True: "Y" or "N", whether the
+# trade shows the signs of a range one (see forex.range_setup)
+RANGE_COLUMN = f"range{DIVERGENCE_SUFFIX}"
 
 # Columns added by run_journal with reversal=True, for trades that hit their
 # SL: how far, in pips, the price went past the trade's swing before turning
@@ -1275,6 +1280,7 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                 trend: Union[bool, TrendParams] = True,
                 countertrend: Union[bool, CountertrendParams] = True,
                 pullback: Union[bool, PullbackParams] = True,
+                range_setup: Union[bool, RangeParams] = True,
                 reversal: Union[bool, ReversalParams] = True) -> pd.DataFrame:
     """Replay every trade in a journal against OANDA prices.
 
@@ -1355,6 +1361,12 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                   (the defaults if it's False). PULLBACK_COLUMN needs
                   'divergence' if the settings ask for none; without it,
                   it's left out. False leaves them out.
+        range_setup: add RANGE_COLUMN, whether each trade shows the signs of
+                     a range one (see forex.range_setup), with the default
+                     settings or those of a RangeParams given here. It needs
+                     'bounces', 'breaks', 'trend', 'pullback' and, if the
+                     settings allow no divergence, 'divergence'; without
+                     them it's left out. False leaves it out.
         reversal: add REVERSAL_COLUMNS: for each trade that hit its SL,
                   whether the price then reversed and hit the TP (see
                   forex.reversal), with the default settings or those of a
@@ -1448,6 +1460,15 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                                    daily chart
         All are empty without an SR, and the trend line's without a rising
         line through the bodies.
+        and, with 'range_setup', RANGE_COLUMN:
+            range_calc             "Y" or "N": whether there were 3 bounces
+                                   or more off the SR, the price gave back
+                                   more than 35% of the trend the trade goes
+                                   with and broke its line with more than 10
+                                   closes, the trend into the SR is shorter
+                                   than 50 candles, and the SR last broke
+                                   less than 365 days before the start;
+                                   empty without an SR
         and, with 'reversal', REVERSAL_COLUMNS, for trades that hit their SL:
             reversed_calc      pips the price went past the trade's swing
                                (the highest high, for a short, of the 5
@@ -1528,6 +1549,22 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
         pb_flag = False
     # the pullback's trend starts as the trend into the level does
     pb_trend = (trend_params or TrendParams()) if pb_params is not None else None
+    if isinstance(range_setup, RangeParams):
+        range_params = range_setup
+    else:
+        range_params = RangeParams() if range_setup else None
+    if range_params is not None:
+        missing = [name for name, on in (("bounces", bounce_params),
+                                         ("breaks", break_params),
+                                         ("trend", trend_params),
+                                         ("pullback", pb_params))
+                   if on is None]
+        if range_params.no_divergence and div_params is None:
+            missing.append("divergence")
+        if missing:
+            j_logger.warning(f"range_calc left out: it needs "
+                             f"{', '.join(missing)}")
+            range_params = None
     if isinstance(reversal, ReversalParams):
         reversal_params = reversal
     else:
@@ -1597,9 +1634,11 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                     row.get(DIVERGENCE_COLUMNS[1]), ct_params)
                 row[COUNTERTREND_COLUMN] = (None if found is None
                                             else "Y" if found else "N")
+        pullbacks = []
         if pb_params is not None:
             for row, (_, journal_row) in zip(rows, df.iterrows()):
                 found = pullback_at(journal_row, fetcher, pb_params, pb_trend)
+                pullbacks.append(found)
                 row.update(zip(PULLBACK_COLUMNS,
                                _pullback_values(found, journal_row["pair"], zone)))
                 if pb_flag:
@@ -1610,6 +1649,16 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                         row.get(DIVERGENCE_COLUMNS[1]), pb_params)
                     row[PULLBACK_COLUMN] = (None if flag is None
                                             else "Y" if flag else "N")
+        if range_params is not None:
+            for row, found in zip(rows, pullbacks):
+                flag = None if found is None else is_range(
+                    row[BOUNCES_COLUMNS[0]], row[BREAK_COLUMNS[0]],
+                    row[TREND_COLUMNS[0]], found.retracement,
+                    None if found.line is None else found.line.breaks,
+                    row.get(DIVERGENCE_COLUMNS[0]),
+                    row.get(DIVERGENCE_COLUMNS[1]), range_params)
+                row[RANGE_COLUMN] = (None if flag is None
+                                     else "Y" if flag else "N")
         if reversal_params is not None:
             # the SL hits are known now: download what comes after them
             _prefetch_reversals(df, rows, fetcher, reversal_params)
@@ -1645,6 +1694,7 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
              + ([COUNTERTREND_COLUMN] if ct_params is not None else [])
              + (PULLBACK_COLUMNS if pb_params is not None else [])
              + ([PULLBACK_COLUMN] if pb_flag else [])
+             + ([RANGE_COLUMN] if range_params is not None else [])
              + (REVERSAL_COLUMNS if reversal_params is not None else []))
     computed = pd.DataFrame(rows, index=df.index, columns=added)
     for col in added:
@@ -1818,6 +1868,11 @@ def main(argv=None) -> int:
                              "each trade shows the signs of a pullback one) "
                              "nor the columns of the trend it goes with and "
                              "its trend line")
+    parser.add_argument("--no-range", action="store_true",
+                        help="don't add the range_calc column (whether each "
+                             "trade shows the signs of a range one); also "
+                             "left out with --no-bounces, --no-breaks, "
+                             "--no-trend or --no-pullback, as it needs them")
     parser.add_argument("--no-reversal", action="store_true",
                         help="don't add the reversed_calc and "
                              "reversed_time_calc columns (whether each trade "
@@ -1895,6 +1950,10 @@ def _main(args) -> int:
                               countertrend=not (args.no_countertrend
                                                 or args.no_trend),
                               pullback=not args.no_pullback,
+                              range_setup=not (args.no_range or args.no_bounces
+                                               or args.no_breaks
+                                               or args.no_trend
+                                               or args.no_pullback),
                               reversal=not args.no_reversal)
     except (JournalError, OandaAuthError, OandaAPIError, FileNotFoundError,
             requests.exceptions.ConnectionError) as err:
