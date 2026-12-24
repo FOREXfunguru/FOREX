@@ -164,6 +164,9 @@ The results file is your journal, with `id` and `pair` as its first two columns,
 | `range_calc` | `Y` or `N`: whether the trade shows the [signs of a range one](#range-trades): 3 bounces or more off the `SR`, more than 35% of the trend the trade goes with given back and its line broken more than 10 times, a trend into the `SR` shorter than 50 candles, and its last break less than 365 days before |
 | `reversed_calc` | for a trade that hit its SL, whether the price then [reversed and hit the TP](#reversal-after-the-sl): how far it went past the trade's swing before turning, in pips, or `False`; empty for other trades |
 | `reversed_time_calc` | open time of the candle where it turned, in the journal's time zone |
+| `spikes_calc` | number of [sudden moves](#sudden-moves) that started while the trade was open, on 5-minute candles: a candle at least 6 times the size of a typical one, in a move of at least 3/4 of an ATR of the trade's timeframe |
+| `spike_times_calc` | each move's start, in the journal's time zone, its size in pips, and the side it went, `TP` or `SL`, with `gap` after a gap such as a weekend: `<time> <pips> <TP\|SL>[ gap]`, separated by `; ` |
+| `spike_exit_calc` | `Y` or `N`: whether the SL or TP was hit during one of them; empty for other exits |
 
 Apart from the entry minute, times are candle open times, not the exact moment the price crossed.
 
@@ -484,6 +487,46 @@ print(r.tp_hit.time)
 
 A short at 1.08746 with its SL at 1.09118, hit on 23 January: the price turned on the 24th, 25.6 pips above the trade's swing, and hit the TP at 1.08188 two days later. It returns `False` when the trade didn't reverse, and `None` when it can't be told yet. Times are UTC.
 
+### Sudden moves
+
+`spikes_calc` counts the sudden price moves while a trade was open, such as those right after a news release, and `spike_times_calc` lists them. They're looked for on 5-minute candles, from the one the entry was reached in to the one the SL or TP was hit in:
+
+1. **a sudden candle** has a range at least **6 times** the typical one: the median of the **288** candles before it, a day of 5-minute candles. The range runs from the previous close when the price jumped, so a gap counts;
+2. **a move** starts at a sudden candle and goes on through the candles of at least **4 times** the typical one that follow, fewer than **3** candles apart, for an hour at most (**12** candles). It runs from the close before its first candle to its highest high and lowest low, and is measured to its end even when the trade ended during it;
+3. the move counts if it covers at least **3/4 of an ATR** of the trade's timeframe: the mean range of the **14** candles before `start`. A jump on a quiet night that is sudden on 5-minute candles but small next to the trade's candles doesn't count.
+
+Each move in `spike_times_calc` gives the open time of its first candle, its size in pips and the side it went furthest from the close before it: towards the trade's `TP` or its `SL`. `gap` marks a move whose first candle opened more than **60 minutes** after the one before, as at the weekly open. Only moves that start while the trade is open count. `spike_exit_calc` is `Y` when the SL or TP was hit during a move: from its first candle to its last.
+
+A trade that timed out is followed to the end of the last candle replayed, and one still open up to now: its last move may not be over yet. The cells are empty when the trade wasn't entered, or OANDA has no 5-minute candles for it. With `--prices bidask` the moves are measured on mid prices, and the SL or TP hit on the price it fills on.
+
+On 384 trades of two journals, the defaults find 345 moves, in 187 trades. 64% of those that aren't gaps start on the hour or half hour, when most news is released, against 17% of all 5-minute candles. Of the 145 that a calendar of high-impact releases covers, 59 started within 5 minutes of a release for one of the pair's currencies, against 15 at the same time a week later. Letting moves go on through candles of 3 times the typical one finds more moves, but fewer at a release: 37%, against 41%. 19 of 216 SL hits and 16 of 141 TP hits came during a move. The columns don't tell what caused a move.
+
+`--no-spikes` (`spikes=False` in Python) leaves the columns out, and `run_journal(..., spikes=SpikeParams(...))` uses other settings, such as `continue_ratio=6`, for moves of sudden candles only. The 5-minute candles come in one more download per trade.
+
+In Python, `find_spikes` in `forex.spikes` takes the short candles, the time to look from, the ATR and the pair, and `end=`, the open time of the last candle a move can start at:
+
+```python
+from datetime import datetime
+
+from forex.api.oanda.connect import Connect
+from forex.spikes import find_spikes
+
+# the ATR: the mean range of the 14 daily candles before the start
+daily = Connect(instrument="EUR_AUD", granularity="D").query(
+    "2018-11-13T22:00:00", "2018-12-02T22:00:00")
+atr = sum(c.h - c.l for c in daily.candles[-14:]) / 14
+# 5-minute candles: a day before the start, for the normal size of a candle
+m5 = Connect(instrument="EUR_AUD", granularity="M5").query(
+    "2018-12-02T22:00:00", "2018-12-05T06:00:00")
+for s in find_spikes(m5.candles, datetime(2018, 12, 3, 22), atr, "EUR_AUD"):
+    print(s.start.time, s.end.time, s.pips, "up" if s.up else "down")
+```
+```
+2018-12-05 00:30:00 2018-12-05 00:35:00 105.2 up
+```
+
+A daily long on EUR/AUD from 3 December 2018, with an ATR of 101 pips: at 00:30 UTC on the 5th, Australia's GDP came out below forecast, and the pair rose 105 pips in 10 minutes. Each move is a `Spike`, with its first and last sudden candles (`start`, `end`), `pips`, `up` and `gap`. Times are UTC.
+
 ### RSI divergence
 
 `divergence_calc` and `divergence_D_calc` say whether there was a regular RSI divergence when the trade started: on the trade's own timeframe, and on the daily chart. The `_calc` suffix keeps them apart from divergence columns you fill in by hand. A cell is empty when OANDA has too few candles before `start` to tell.
@@ -585,7 +628,7 @@ The results file and the summary then contain just those trades.
 
 ### Fewer API calls
 
-Candles are downloaded in bulk and kept in memory: trades on the same pair and timeframe that are close in time share one download. The 4-trade journal above takes 10 requests with `--strategy fixed`: one per pair and timeframe, including the daily candles for the H12 trade's divergence, one per trade for the minute candles of its entry candle, and one for the candles after the SL of the trade that hit it, to tell whether it reversed. It takes 15 with a strategy that also needs H8 candles, where two trades hit their SL, and 9 and 14 with `--no-divergence`. Replaying the same trades with `TradeJournal` takes 49 requests.
+Candles are downloaded in bulk and kept in memory: trades on the same pair and timeframe that are close in time share one download. The 4-trade journal above takes 16 requests with `--strategy fixed`: one per pair and timeframe, including the daily candles for the H12 trade's divergence and for each trade's breaks, and one more for each of two that need two downloads; one per trade for the minute candles of its entry candle, and one for its 5-minute candles, to find sudden moves; and one for the candles after the SL of the trade that hit it, to tell whether it reversed. It takes 21 with a strategy that also needs H8 candles, where two trades hit their SL, and 12 and 17 with `--no-spikes`. Replaying the same trades with `TradeJournal` takes 49 requests.
 
 To avoid downloads altogether, give `run_journal` a `CandleFetcher` that already holds your candles:
 

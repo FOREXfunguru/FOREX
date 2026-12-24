@@ -184,14 +184,15 @@ def offline_fetcher(*clists):
     """A fetcher that already holds 'clists' and won't call the API. Pairs
     given no 1-minute candles get none, so whole candles are used; pairs
     given no daily candles get none, so there's no daily divergence and no
-    break of the SR. The candles cover 1970 to 2030: breaks are looked for
-    10000 days back."""
+    break of the SR; pairs given no 5-minute candles get none, so no sudden
+    moves are looked for. The candles cover 1970 to 2030: breaks are looked
+    for 10000 days back."""
     fetcher = CandleFetcher()
     for clist in clists:
         fetcher.add(clist, start=dt.datetime(1970, 1, 1),
                     end=dt.datetime(2030, 1, 1))
     for pair in {c.instrument for c in clists}:
-        for granularity in ("M1", "D"):
+        for granularity in ("M1", "D", "M5"):
             if not any(c.instrument == pair and c.granularity == granularity
                        for c in clists):
                 fetcher.add(CandleList(instrument=pair, granularity=granularity),
@@ -312,8 +313,10 @@ def test_open_and_pending_trades(tmp_path):
         first -= dt.timedelta(days=1)
     recent = candles([(0.7100, 0.7120, 0.7090, 0.7110), FLAT], start=first)
     fetcher.add(recent, start=dt.datetime(2000, 1, 1), end=fetcher.now)
-    fetcher.add(CandleList(instrument="AUD_USD", granularity="M1"),
-                start=dt.datetime(2000, 1, 1), end=fetcher.now)
+    # no 1-minute or 5-minute candles: the open trade's would change every day
+    for granularity in ("M1", "M5"):
+        fetcher.add(CandleList(instrument="AUD_USD", granularity=granularity),
+                    start=dt.datetime(2000, 1, 1), end=fetcher.now)
     body = (f"AUD_USD,D,{recent.candles[0].time},long,0.7100,0.6900,0.7300,,c\n"
             f"AUD_USD,D,{recent.candles[1].time},long,0.7000,0.6900,0.7300,,c\n")
     results = run_rows(tmp_path, body, fetcher)
@@ -345,10 +348,12 @@ def test_sample_journal(sample_csv, strategy, expected):
     # breaks, plus 1 more each for EUR_AUD's, as 4500 daily candles from the
     # start of its history in 2004 end before its trade, and for GBP_AUD's
     # H12 trend, as 4500 H12 candles from 2010 end in August 2018; 1 per
-    # trade for the 1-minute candles of its entry candle, and 1 per trade
-    # that hit its SL for the candles after it, to tell whether it reversed
+    # trade for the 1-minute candles of its entry candle, 1 per trade that
+    # hit its SL for the candles after it, to tell whether it reversed, and
+    # 1 per trade for its 5-minute candles, to find sudden moves
     sl_trades = sum(reason == "SL" for reason, _ in expected)
-    assert fetcher.requests == (7 if strategy == "fixed" else 11) + 4 + sl_trades
+    assert fetcher.requests == ((7 if strategy == "fixed" else 11) + 4
+                                + sl_trades + 4)
 
 
 def test_summarise_by_strat(sample_csv):
@@ -367,7 +372,7 @@ def test_results_written(sample_csv, tmp_path, suffix):
     read = pd.read_csv if suffix == ".csv" else pd.read_excel
     # as written: pandas would read a lone boolean as 0.0 in a float column
     written = read(output, dtype={runner.REVERSAL_COLUMNS[0]: object})
-    assert list(written.columns[-32:]) == (runner.RESULT_COLUMNS
+    assert list(written.columns[-35:]) == (runner.RESULT_COLUMNS
                                            + runner.DIVERGENCE_COLUMNS
                                            + [runner.IC_COLUMN,
                                               runner.CONG_COLUMN]
@@ -379,7 +384,8 @@ def test_results_written(sample_csv, tmp_path, suffix):
                                            + runner.PULLBACK_COLUMNS
                                            + [runner.PULLBACK_COLUMN,
                                               runner.RANGE_COLUMN]
-                                           + runner.REVERSAL_COLUMNS)
+                                           + runner.REVERSAL_COLUMNS
+                                           + runner.SPIKE_COLUMNS)
     assert written["exit_reason"].tolist() == ["TP", "TP", "TP", "SL"]
     # on the trade's timeframe (H12 for the first trade, D for the others)
     # and on the daily chart
@@ -455,6 +461,15 @@ def test_results_written(sample_csv, tmp_path, suffix):
     # of 38 candles into it, and 87% of the rise before given back, its line
     # broken 23 times. CAD_JPY's short has all that but a level never broken
     assert written[runner.RANGE_COLUMN].tolist() == ["N", "Y", "N", "N"]
+    # sudden moves while each trade was open: GBP_AUD gapped 96 pips down,
+    # towards the short's TP, when the market opened on 14 October 2018, to
+    # half a pip from it; EUR_AUD jumped 105 pips up in 10 minutes, towards
+    # the long's TP, when Australia's GDP came out below forecast on 5
+    # December 2018. Both hit their TP later
+    assert written[runner.SPIKE_COLUMNS[0]].tolist() == [1, 1, 0, 0]
+    assert written[runner.SPIKE_COLUMNS[1]].fillna("").tolist() == [
+        "14/10/2018 21:00 95.9 TP gap", "05/12/2018 00:30 105.2 TP", "", ""]
+    assert written[runner.SPIKE_COLUMNS[2]].tolist() == ["N", "N", "N", "N"]
     # only the CAD_JPY short hit its SL, and the price didn't reverse to its TP
     reversed_ = written[runner.REVERSAL_COLUMNS[0]]
     # FALSE in Excel, False in a .csv file
@@ -1175,11 +1190,11 @@ def test_prices_validation(tmp_path):
 def test_sample_journal_bidask(sample_csv, tmp_path, capsys):
     output = tmp_path / "out.csv"
     # without divergence, the IC, congestion, bounces, breaks, the SMMA, the
-    # trend and the pullback, which use mid prices only
+    # trend, the pullback and the sudden moves, which use mid prices only
     assert main([str(sample_csv), "-o", str(output), "--prices", "bidask",
                  "--no-divergence", "--no-ic", "--no-cong", "--no-bounces",
                  "--no-breaks", "--no-smma", "--no-trend",
-                 "--no-pullback"]) == 0
+                 "--no-pullback", "--no-spikes"]) == 0
     assert "prices are bid/ask" in capsys.readouterr().out
     results = pd.read_csv(output)
     assert results["exit_reason"].tolist() == ["TP", "TP", "TP", "SL"]
@@ -1190,6 +1205,7 @@ def test_sample_journal_bidask(sample_csv, tmp_path, capsys):
     assert not set(runner.PULLBACK_COLUMNS) & set(results.columns)
     assert runner.PULLBACK_COLUMN not in results.columns
     assert runner.RANGE_COLUMN not in results.columns
+    assert not set(runner.SPIKE_COLUMNS) & set(results.columns)
 
 
 # RSI divergence at the start
@@ -1238,7 +1254,7 @@ def divergence_fetcher():
 def test_divergence_columns(tmp_path):
     fetcher = divergence_fetcher()
     results = divergence_journal(tmp_path, fetcher).set_index("id")
-    assert list(results.columns[-25:-23]) == runner.DIVERGENCE_COLUMNS
+    assert list(results.columns[-28:-26]) == runner.DIVERGENCE_COLUMNS
     got = {i: tuple(None if pd.isna(v) else v for v in row)
            for i, row in results[runner.DIVERGENCE_COLUMNS].iterrows()}
     assert got == {"short": ("Y", "N"),     # bearish divergence on H8 only
@@ -1274,7 +1290,7 @@ def test_no_divergence(tmp_path, monkeypatch):
     assert not set(runner.DIVERGENCE_COLUMNS) & set(results.columns)
     # and no countertrend_calc or pullback_calc, which need divergence;
     # range_calc doesn't with its default settings
-    assert list(results.columns[-28:]) == (runner.RESULT_COLUMNS
+    assert list(results.columns[-31:]) == (runner.RESULT_COLUMNS
                                            + [runner.IC_COLUMN, runner.CONG_COLUMN]
                                            + runner.BOUNCES_COLUMNS
                                            + runner.BREAK_COLUMNS
@@ -1282,7 +1298,8 @@ def test_no_divergence(tmp_path, monkeypatch):
                                            + runner.TREND_COLUMNS
                                            + runner.PULLBACK_COLUMNS
                                            + [runner.RANGE_COLUMN]
-                                           + runner.REVERSAL_COLUMNS)
+                                           + runner.REVERSAL_COLUMNS
+                                           + runner.SPIKE_COLUMNS)
 
 
 def test_cli_no_divergence(sample_csv, tmp_path):
@@ -1925,3 +1942,111 @@ def test_cli_no_reversal(sample_csv, tmp_path):
     output = tmp_path / "out.csv"
     assert main([str(sample_csv), "-o", str(output), "--no-reversal"]) == 0
     assert not set(runner.REVERSAL_COLUMNS) & set(pd.read_csv(output).columns)
+
+
+# Sudden moves while a trade is open
+
+# The LONG trade (entry 0.7100, SL 0.6900, TP 0.7300) on daily candles 100
+# pips high, so 3/4 of an ATR is 75 pips. Its entry is reached on the
+# start's day, and its TP on the next.
+SPIKE_DAYS = [(0.7150, 0.7200, 0.7100, 0.7150)] * 20 + [
+    (0.7110, 0.7200, 0.7090, 0.7190),       # the start: entry reached
+    (0.7190, 0.7310, 0.7180, 0.7300)]       # TP
+M5 = dt.timedelta(minutes=5)
+
+
+def spike_rows(tp_spike=True, tp_rows=None):
+    """5-minute candles: two quiet days before the start, 2 pips high each,
+    then a jump of 86 pips 6 hours after it, and the TP reached 26 hours
+    after it, in a jump of 121 pips, or 5 pips at a time, in candles 7 pips
+    high: under 6 times a quiet one, or in 'tp_rows'"""
+    rows = [(0.7110, 0.7111, 0.7109, 0.7110)] * (2 * 288 + 72)
+    rows += [(0.7110, 0.7195, 0.7109, 0.7190)]
+    rows += [(0.7190, 0.7191, 0.7189, 0.7190)] * 239
+    if tp_rows is not None:
+        rows += tp_rows
+    elif tp_spike:
+        rows += [(0.7190, 0.7310, 0.7189, 0.7300)]
+    else:
+        rows += [tuple(round(x + 0.0005 * k, 4)
+                       for x in (0.7190, 0.7196, 0.7189, 0.7195))
+                 for k in range(26)]
+    return rows
+
+
+def spike_journal(tmp_path, rows=None, body=LONG, **kwargs):
+    clists = [candles(SPIKE_DAYS, start=START - dt.timedelta(days=20))]
+    if rows is not None:
+        clists.append(candles(rows, start=START - dt.timedelta(days=2),
+                              step=M5, granularity="M5"))
+    return run_rows(tmp_path, body, offline_fetcher(*clists), divergence=False,
+                    ic=False, cong=False, bounces=False, **kwargs).iloc[0]
+
+
+def test_spike_columns(tmp_path):
+    r = spike_journal(tmp_path, spike_rows())
+    assert r["exit_reason"] == "TP"
+    # both towards the TP; the TP was hit in the second
+    assert r[runner.SPIKE_COLUMNS[0]] == 2
+    assert r[runner.SPIKE_COLUMNS[1]] == ("16/04/2019 03:00 86.0 TP; "
+                                          "16/04/2019 23:00 121.0 TP")
+    assert r[runner.SPIKE_COLUMNS[2]] == "Y"
+
+
+def test_a_move_measured_past_the_tp(tmp_path):
+    # the jump reaches the TP, 0.7300, at 0.7302, and the move goes on to
+    # 0.7310 in the next candle, 5 times a quiet one; a drop of 80 pips 25
+    # minutes after the TP, once the trade has ended, doesn't count
+    rows = spike_rows(tp_rows=[(0.7190, 0.7302, 0.7189, 0.7300),
+                               (0.7300, 0.7310, 0.7300, 0.7308)]
+                      + [(0.7308, 0.7309, 0.7307, 0.7308)] * 4
+                      + [(0.7308, 0.7308, 0.7228, 0.7230)])
+    r = spike_journal(tmp_path, rows)
+    assert r["exit_reason"] == "TP"
+    assert r[runner.SPIKE_COLUMNS[0]] == 2
+    assert r[runner.SPIKE_COLUMNS[1]] == ("16/04/2019 03:00 86.0 TP; "
+                                          "16/04/2019 23:00 121.0 TP")
+    assert r[runner.SPIKE_COLUMNS[2]] == "Y"
+
+
+def test_the_tp_reached_step_by_step(tmp_path):
+    r = spike_journal(tmp_path, spike_rows(tp_spike=False))
+    assert r["exit_reason"] == "TP"
+    assert r[runner.SPIKE_COLUMNS[0]] == 1
+    assert r[runner.SPIKE_COLUMNS[1]] == "16/04/2019 03:00 86.0 TP"
+    assert r[runner.SPIKE_COLUMNS[2]] == "N"
+
+
+def test_spike_settings(tmp_path):
+    from forex.spikes import SpikeParams
+
+    # moves of 1.5 ATRs or more: none
+    r = spike_journal(tmp_path, spike_rows(), spikes=SpikeParams(min_atr=1.5))
+    assert r[runner.SPIKE_COLUMNS[0]] == 0
+    assert pd.isna(r[runner.SPIKE_COLUMNS[1]])
+    assert r[runner.SPIKE_COLUMNS[2]] == "N"
+
+
+def test_spikes_of_a_trade_that_timed_out(tmp_path):
+    # followed for 1 candle: the start's day, with the first jump in it
+    r = spike_journal(tmp_path, spike_rows(), max_candles=1)
+    assert r["exit_reason"] == "timeout"
+    assert r[runner.SPIKE_COLUMNS[1]] == "16/04/2019 03:00 86.0 TP"
+    assert pd.isna(r[runner.SPIKE_COLUMNS[2]])
+
+
+def test_spikes_cant_be_told(tmp_path):
+    # no 5-minute candles
+    r = spike_journal(tmp_path)
+    assert r["exit_reason"] == "TP"
+    assert all(pd.isna(r[c]) for c in runner.SPIKE_COLUMNS)
+    # an entry at 0.7500, never reached
+    r = spike_journal(tmp_path, spike_rows(),
+                      body=LONG.replace("0.7100,0.6900,0.7300", "0.7500,0.7400,0.7700"))
+    assert r["exit_reason"] == "not_entered"
+    assert all(pd.isna(r[c]) for c in runner.SPIKE_COLUMNS)
+
+
+def test_no_spikes(tmp_path):
+    r = spike_journal(tmp_path, spike_rows(), spikes=False)
+    assert not set(runner.SPIKE_COLUMNS) & set(r.index)
