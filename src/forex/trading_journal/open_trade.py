@@ -62,6 +62,9 @@ class OpenTrade(Trade):
         self.prices = "mid"
         # Open time of the minute the SL or TP was hit, when known
         self.exit_minute = None
+        # Open time of the last candle replayed, when the trade ran out of
+        # candles before the SL or TP was hit (outcome "n.a.")
+        self.last_candle_time = None
         super().__init__(**kwargs)
 
     def _replay_dates(self) -> List[datetime]:
@@ -190,6 +193,7 @@ class OpenTrade(Trade):
         if self.outcome == "n.a.":
             price1 = candle_close(cl, self._side("exit"))
             self.end = "n.a."
+            self.last_candle_time = cl.time
             self.exit = price1
         if self.outcome == "future":
             self.end = "n.a."

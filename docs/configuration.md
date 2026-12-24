@@ -215,6 +215,22 @@ The settings of `find_reversal` (see [Reversal after the SL](trading-journal.md#
 | `max_candles` | `60` | the TP must be hit within this many candles of the SL hit |
 | `max_beyond` | `2` | the reversal swing is at most this many SL distances (entry to SL) past the trade's swing |
 
+## `SpikeParams`: sudden moves
+
+The settings of `find_spikes` (see [Sudden moves](trading-journal.md#sudden-moves)), in `forex/spikes.py`. You pass an instance: `run_journal("trades.csv", spikes=SpikeParams(min_atr=0.5))`.
+
+| Name | Default | Used for |
+|---|---|---|
+| `timeframe` | `"M5"` | the short candles the moves are looked for on |
+| `min_ratio` | `6.0` | a candle is sudden when its range, from the previous close when the price jumped, is at least this many times the typical one ... |
+| `normal_candles` | `288` | ... the median of this many candles before it, a day of 5-minute candles; with fewer than half of them it isn't judged |
+| `continue_ratio` | `4.0` | a move goes on through the candles of at least this many times the typical one that follow its first sudden candle ... |
+| `window` | `3` | ... fewer than this many candles apart ... |
+| `max_length` | `12` | ... for at most this many candles, an hour of 5-minute candles |
+| `min_atr` | `0.75` | a move counts when it covers at least this many ATRs of the trade's timeframe ... |
+| `atr_candles` | `14` | ... the mean range (high − low) of this many of its candles before the start |
+| `gap_minutes` | `60` | a candle that opens more than this many minutes after the one before comes after a gap, such as a weekend |
+
 ## API settings
 
 `forex/api/params.py` defines the OANDA API settings, read the same way as above:

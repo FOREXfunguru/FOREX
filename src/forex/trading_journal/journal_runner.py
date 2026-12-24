@@ -45,6 +45,7 @@ from forex.pullback import Pullback, PullbackParams, find_pullback, is_pullback
 from forex.range_setup import RangeParams, is_range
 from forex.reversal import ReversalParams, find_reversal
 from forex.smma import SMMAParams, smma_distance
+from forex.spikes import SpikeParams, find_spikes
 from forex.trend import TrendParams, find_trend
 from forex.trading_journal.open_trade import (AwareTrade, BreakEvenTrade,
                                               FixedTrade, TrackingAwareTrade,
@@ -165,6 +166,17 @@ RANGE_COLUMN = f"range{DIVERGENCE_SUFFIX}"
 # open time of the candle where it turned, in the journal's time zone
 REVERSAL_COLUMNS = [f"reversed{DIVERGENCE_SUFFIX}",
                     f"reversed_time{DIVERGENCE_SUFFIX}"]
+
+# Columns added by run_journal with spikes=True, for trades that were
+# entered: the sudden moves that started while the trade was open (see
+# forex.spikes). How
+# many there were; each one's start, in the journal's time zone, its size in
+# pips and whether it went towards the trade's TP or its SL, as
+# "<time> <pips> TP", with " gap" after one that came after a gap such as a
+# weekend, separated by "; "; and whether the trade's SL or TP was hit in
+# one, "Y" or "N"
+SPIKE_COLUMNS = [f"spikes{DIVERGENCE_SUFFIX}", f"spike_times{DIVERGENCE_SUFFIX}",
+                 f"spike_exit{DIVERGENCE_SUFFIX}"]
 
 # Smaller candles used to decide whether the SL or the TP came first when a
 # candle touches both
@@ -1190,14 +1202,122 @@ def reversal_at(row, fetcher: CandleFetcher, sl_hit: datetime,
     return found.pips, from_utc(found.turning_point.time, zone)
 
 
+# Sudden moves while a trade is open
+
+def _spike_end(result: dict, timeframe: str,
+               params: SpikeParams) -> Optional[datetime]:
+    """Open time of the last short candle a replayed trade's sudden moves
+    can start at: the last inside the candle it ended in, or the last one
+    replayed if it timed out. None if it's still open."""
+    short = candle_period(params.timeframe)
+    if result.get("_exit_utc") is not None:
+        return result["_exit_utc"] + candle_period(timeframe) - short
+    if result.get("_timeout_utc") is not None:
+        return result["_timeout_utc"] - short
+    return None
+
+
+def _spike_window(result: dict, timeframe: str, params: SpikeParams,
+                  now: datetime) -> Optional[Tuple[datetime, datetime]]:
+    """Time range of short candles that finding a replayed trade's sudden
+    moves needs: 'normal_candles' of them before the entry, doubled twice to
+    allow for weekends and quiet hours, to 'max_length' of them after the
+    last a move can start at (see _spike_end), to finish one, or now if it's
+    still open. None if it wasn't entered."""
+    entry = result.get("_entry_utc")
+    if entry is None:
+        return None
+    short = candle_period(params.timeframe)
+    last = _spike_end(result, timeframe, params)
+    end = now if last is None else last + short * params.max_length
+    return entry - short * params.normal_candles * 4, min(end, now)
+
+
+def _atr_window(start: datetime, timeframe: str,
+                params: SpikeParams) -> Tuple[datetime, datetime]:
+    """Time range of the trade's candles its ATR needs: 'atr_candles'
+    before the start, doubled to allow for weekends and holidays."""
+    return start - candle_period(timeframe) * (params.atr_candles + 1) * 2, start
+
+
+def _prefetch_spikes(df: pd.DataFrame, rows: List[dict],
+                     fetcher: CandleFetcher, params: SpikeParams) -> None:
+    """Download the candles that finding sudden moves needs, for the
+    trades whose replay ('rows') entered."""
+    needed: Dict[Tuple[str, str], List[Tuple[datetime, datetime]]] = {}
+    for result, (_, row) in zip(rows, df.iterrows()):
+        window = _spike_window(result, row["timeframe"], params, fetcher.now)
+        if window is None:
+            continue
+        needed.setdefault((row["pair"], params.timeframe), []).append(window)
+        needed.setdefault((row["pair"], row["timeframe"]), []).append(
+            _atr_window(_utc_start(row), row["timeframe"], params))
+    _fetch_windows(needed, fetcher)
+
+
+def spikes_at(row, result: dict, fetcher: CandleFetcher,
+              params: Optional[SpikeParams] = None,
+              zone: ZoneInfo = ZoneInfo("UTC"),
+              prices: str = "mid") -> Tuple[Optional[int], Optional[str],
+                                            Optional[str]]:
+    """The sudden moves while a journal row's trade was open (see
+    forex.spikes), given its replay 'result' (see run_trade): SPIKE_COLUMNS,
+    with times in 'zone'. (None, None, None) if it wasn't entered, or there
+    are no short candles, or none of its own before its start for the ATR.
+    The trade's SL or TP is
+    found on the short candles, on the prices it would fill on ('prices' is
+    as for run_journal); spike_exit is None for other exits."""
+    params = params or SpikeParams()
+    window = _spike_window(result, row["timeframe"], params, fetcher.now)
+    if window is None:
+        return None, None, None
+    pair, timeframe, start = row["pair"], row["timeframe"], _utc_start(row)
+    period = candle_period(timeframe)
+    done = [c for c in fetcher.candles(pair, timeframe,
+                                       *_atr_window(start, timeframe, params)).candles
+            if c.time + period <= start][-params.atr_candles:]
+    if not done:
+        return None, None, None
+    atr = sum(c.h - c.l for c in done) / len(done)
+    short = fetcher.candles(pair, params.timeframe, *window).candles
+    if not short:
+        return None, None, None
+    entry = result["_entry_utc"]
+    # the candle the entry was reached in
+    first = next((c.time for c in reversed(short) if c.time <= entry), entry)
+    # the candle the SL or TP was hit in: the first after the entry to reach it
+    exit_candle = None
+    if result["exit_reason"] in ("SL", "TP"):
+        side = ("mid" if prices != "bidask"
+                else "bid" if row["type"] == "long" else "ask")
+        exit_candle = next((c for c in short if c.time >= first and
+                            check_candle_overlap(c, float(result["exit_price"]),
+                                                 side)), None)
+    # moves start while the trade is open, and are measured to their end
+    end = (exit_candle.time if exit_candle is not None
+           else _spike_end(result, timeframe, params))
+    found = find_spikes(short, first, atr, pair, params, end=end)
+    long = row["type"] == "long"
+    times = "; ".join(
+        f"{from_utc(s.start.time, zone):{BOUNCE_TIME_FORMAT}} {s.pips:.1f} "
+        f"{'TP' if s.up == long else 'SL'}{' gap' if s.gap else ''}"
+        for s in found)
+    hit = (None if exit_candle is None
+           else "Y" if any(s.start.time <= exit_candle.time <= s.end.time
+                           for s in found) else "N")
+    return len(found), times or None, hit
+
+
 def run_trade(row, fetcher: CandleFetcher, strategy: str = "fixed",
               expires: int = 4,
               max_candles: Optional[int] = None,
               zone: ZoneInfo = ZoneInfo("UTC"),
               prices: str = "mid") -> dict:
     """Replay one journal row and return its RESULT_COLUMNS, with times in
-    'zone', the journal's time zone, plus "_exit_utc": when the trade ended,
-    in UTC, or None if it didn't."""
+    'zone', the journal's time zone, plus "_entry_utc" and "_exit_utc":
+    when its entry was reached and when it ended, in UTC, or None if it
+    didn't; and "_timeout_utc": for a trade that timed out, the close of the
+    last candle replayed."""
     max_candles = max_candles or trade_management_params.numperiods
     pair, timeframe = row["pair"], row["timeframe"]
     period = candle_period(timeframe)
@@ -1228,7 +1348,8 @@ def run_trade(row, fetcher: CandleFetcher, strategy: str = "fixed",
 
     result = {"entered": False, "entry_time": None, "exit_reason": None,
               "exit_price": None, "exit_time": None, "pips": None,
-              "both_hit": False, "_exit_utc": None}
+              "both_hit": False, "_entry_utc": None, "_exit_utc": None,
+              "_timeout_utc": None}
 
     trade.initialise(expires=expires, connect=False)
     if not trade.entered:
@@ -1238,7 +1359,8 @@ def run_trade(row, fetcher: CandleFetcher, strategy: str = "fixed",
         return result
 
     result["entered"] = True
-    result["entry_time"] = from_utc(try_parsing_date(trade.entry_time), zone)
+    result["_entry_utc"] = try_parsing_date(trade.entry_time)
+    result["entry_time"] = from_utc(result["_entry_utc"], zone)
     try:
         trade.run()
     except ValueError as err:
@@ -1257,6 +1379,8 @@ def run_trade(row, fetcher: CandleFetcher, strategy: str = "fixed",
                                if isinstance(end, datetime) else None)
         result["_exit_utc"] = end if isinstance(end, datetime) else None
         result["pips"] = trade.pips
+        if trade.last_candle_time is not None:
+            result["_timeout_utc"] = trade.last_candle_time + period
     return result
 
 
@@ -1281,7 +1405,8 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                 countertrend: Union[bool, CountertrendParams] = True,
                 pullback: Union[bool, PullbackParams] = True,
                 range_setup: Union[bool, RangeParams] = True,
-                reversal: Union[bool, ReversalParams] = True) -> pd.DataFrame:
+                reversal: Union[bool, ReversalParams] = True,
+                spikes: Union[bool, SpikeParams] = True) -> pd.DataFrame:
     """Replay every trade in a journal against OANDA prices.
 
     Arguments:
@@ -1371,6 +1496,10 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                   whether the price then reversed and hit the TP (see
                   forex.reversal), with the default settings or those of a
                   ReversalParams given here. False leaves them out.
+        spikes: add SPIKE_COLUMNS: for each trade that was entered, the
+                sudden moves while it was open, such as those after news
+                (see forex.spikes), with the default settings or those of a
+                SpikeParams given here. False leaves them out.
 
     Returns:
         The journal, starting with its id and pair columns (a trade without
@@ -1478,6 +1607,20 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                                the SL distance past the swing first
             reversed_time_calc open time of the candle where it turned
         Both are empty for other trades, and while it can't be told yet.
+        and, with 'spikes', SPIKE_COLUMNS, for trades that were entered:
+            spikes_calc        sudden moves that started while the trade
+                               was open: a 5-minute candle 6 times as big as
+                               usual or more, and those of 4 times or more
+                               after it, for up to an hour, the move
+                               covering 3/4 of the ATR of the trade's
+                               timeframe or more
+            spike_times_calc   each one's start, its size in pips and the
+                               way it went, "<time> <pips> TP" (towards the
+                               TP) or "... SL", " gap" added after a gap
+                               such as a weekend, separated by "; "
+            spike_exit_calc    "Y" or "N": whether the SL or TP was hit in
+                               one; empty for other exits
+        All are empty for other trades.
     """
     if strategy not in STRATEGIES:
         raise ValueError(f"Unknown strategy {strategy!r}: use one of "
@@ -1569,6 +1712,10 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
         reversal_params = reversal
     else:
         reversal_params = ReversalParams() if reversal else None
+    if isinstance(spikes, SpikeParams):
+        spike_params = spikes
+    else:
+        spike_params = SpikeParams() if spikes else None
     if bounces_timeframe is not None:
         candle_period(bounces_timeframe)        # rejects unknown timeframes
     candle_period(breaks_timeframe)             # rejects unknown timeframes
@@ -1668,6 +1815,14 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                      row[REVERSAL_COLUMNS[1]]) = reversal_at(
                         journal_row, fetcher, row["_exit_utc"],
                         reversal_params, zone, prices)
+        if spike_params is not None:
+            # the entries and exits are known now: download the short
+            # candles in between
+            _prefetch_spikes(df, rows, fetcher, spike_params)
+            for row, (_, journal_row) in zip(rows, df.iterrows()):
+                (row[SPIKE_COLUMNS[0]], row[SPIKE_COLUMNS[1]],
+                 row[SPIKE_COLUMNS[2]]) = spikes_at(journal_row, row, fetcher,
+                                                    spike_params, zone, prices)
     finally:
         trade_management_params.numperiods = saved
 
@@ -1695,7 +1850,8 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
              + (PULLBACK_COLUMNS if pb_params is not None else [])
              + ([PULLBACK_COLUMN] if pb_flag else [])
              + ([RANGE_COLUMN] if range_params is not None else [])
-             + (REVERSAL_COLUMNS if reversal_params is not None else []))
+             + (REVERSAL_COLUMNS if reversal_params is not None else [])
+             + (SPIKE_COLUMNS if spike_params is not None else []))
     computed = pd.DataFrame(rows, index=df.index, columns=added)
     for col in added:
         results[col] = computed[col]
@@ -1710,6 +1866,8 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
     if pb_params is not None:
         for col in (PULLBACK_COLUMNS[0], PULLBACK_COLUMNS[5]):
             results[col] = results[col].astype("Int64")
+    if spike_params is not None:
+        results[SPIKE_COLUMNS[0]] = results[SPIKE_COLUMNS[0]].astype("Int64")
     results.attrs["timezone"] = zone.key
     results.attrs["prices"] = prices
     j_logger.info(f"Ran {len(results)} trades with {fetcher.requests} API requests")
@@ -1877,6 +2035,10 @@ def main(argv=None) -> int:
                         help="don't add the reversed_calc and "
                              "reversed_time_calc columns (whether each trade "
                              "that hit its SL then reversed and hit its TP)")
+    parser.add_argument("--no-spikes", action="store_true",
+                        help="don't add the spikes_calc, spike_times_calc "
+                             "and spike_exit_calc columns (sudden moves "
+                             "while each trade was open)")
     parser.add_argument("--timezone", default=tjournal_params.timezone,
                         metavar="ZONE",
                         help="time zone of the journal's times, e.g. "
@@ -1954,7 +2116,8 @@ def _main(args) -> int:
                                                or args.no_breaks
                                                or args.no_trend
                                                or args.no_pullback),
-                              reversal=not args.no_reversal)
+                              reversal=not args.no_reversal,
+                              spikes=not args.no_spikes)
     except (JournalError, OandaAuthError, OandaAPIError, FileNotFoundError,
             requests.exceptions.ConnectionError) as err:
         print(f"error: {err}", file=sys.stderr)

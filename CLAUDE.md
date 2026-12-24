@@ -29,6 +29,7 @@ A Python library for working with forex price data from the OANDA v3 REST API. I
 | `src/forex/pullback.py` | `find_pullback`, `is_pullback`, `PullbackParams`: the trend a trade goes with, its trend line through the candle bodies, and whether the trade shows the signs of a pullback one (a shallow pullback, a line that held, no divergence), used by `journal_runner` |
 | `src/forex/range_setup.py` | `is_range`, `RangeParams`: whether a trade shows the signs of a range one (bounces off its level, the trend it goes with over, a short trend into the level), used by `journal_runner` |
 | `src/forex/reversal.py` | `find_reversal`, `ReversalParams`: whether a trade that hit its SL then reversed and hit its TP, used by `journal_runner` |
+| `src/forex/spikes.py` | `find_spikes`, `SpikeParams`: sudden price moves on 5-minute candles while a trade is open, such as those after news, used by `journal_runner` |
 | `src/forex/divergence.py` | `detect_divergence`, `DivergenceParams`: regular RSI divergence at a trade's start, used by `journal_runner` |
 | `src/forex/pivot.py` | `Pivot`, `PivotList` (pivot detection, merging) |
 | `src/forex/zigzag.py` | `peak_valley_pivots`, `pivots_to_modes`: plain-Python replacement for the ZigZag package, used by `pivot.py` |
