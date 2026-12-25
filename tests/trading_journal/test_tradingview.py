@@ -154,6 +154,16 @@ def test_cli(sample_csv, tmp_path, capsys):
     assert output.read_text() == journal_to_pine(sample_csv, only=["counter"])
 
 
+@pytest.mark.parametrize("only", [["--only", "counter", "cont"],
+                                  ["--only", "counter", "--only", "cont"]])
+def test_cli_several_labels(sample_csv, tmp_path, capsys, only):
+    output = tmp_path / "out.pine"
+    assert main([str(sample_csv), "-o", str(output)] + only) == 0
+    assert "wrote 4 trades" in capsys.readouterr().out
+    assert output.read_text() == journal_to_pine(sample_csv,
+                                                 only=["counter", "cont"])
+
+
 def test_cli_default_output_name(sample_csv, capsys):
     assert main([str(sample_csv)]) == 0
     assert sample_csv.with_suffix(".pine").exists()

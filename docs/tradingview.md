@@ -25,12 +25,14 @@ A trade with an RR but no TP gets its TP from the RR: the entry plus RR times th
 uv run forex-pine trades.csv -o trades.pine
 ```
 
-**One strategy only:** `--only` takes the trades with a label in the journal's strategy column (`strategy` or `strat`, or the one named with `--strategy-column`), as in `forex-journal`. Give it more than once for several labels:
+**Some strategies only:** `--only` takes the trades with these labels in the journal's strategy column (`strategy` or `strat`, or the one named with `--strategy-column`), as in `forex-journal`:
 
 ```bash
 uv run forex-pine trades.csv --only breakout
-uv run forex-pine trades.csv --only breakout --only counter -o mine.pine
+uv run forex-pine trades.csv --only breakout counter -o mine.pine
 ```
+
+Giving `--only` more than once, as in `--only breakout --only counter`, also works.
 
 Without `-o`, the script goes next to the journal, as `trades.pine`, or `trades_breakout.pine` with `--only breakout`. The indicator is called "Trading journal", followed by the labels given with `--only`; `--title` sets another name.
 
