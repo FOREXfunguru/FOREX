@@ -80,7 +80,7 @@ uv run forex-journal trades.csv --check
   - `end`, if the journal has one, isn't a date, has an implausible year, or is before `start`. The runner doesn't use `end`;
   - in a journal that isn't in UTC, a summer `start` that's exactly when a candle opens in UTC: it was probably copied from a chart showing UTC (see [Time zones](#time-zones)).
 
-`--check` exits with code 1 if there are errors, so it can be used in scripts. Add `-o problems.csv` to save the list (row, id, column, value, level, problem) next to your journal, and `--only` to check one strategy.
+`--check` exits with code 1 if there are errors, so it can be used in scripts. Add `-o problems.csv` to save the list (row, id, column, value, level, problem) next to your journal, and `--only` to check only some of your strategies.
 
 A normal run checks the journal the same way first. It stops if there are errors, and prints a one-line note if there are warnings.
 
@@ -606,23 +606,25 @@ Some details:
 - **Downloads** include mid, bid and ask; the number of requests stays the same.
 - **The command line** reports which prices it used, as in "prices are bid/ask".
 
-### Analyse one strategy
+### Analyse some strategies
 
-To run only the trades of one of your strategies, give its label with `--only`:
+To run only the trades of some of your strategies, give their labels with `--only`:
 
 ```bash
 uv run forex-journal trades.csv --only counter
+uv run forex-journal trades.csv --only counter breakout
 ```
 
 ```python
 results = run_journal("trades.csv", only="counter")
+results = run_journal("trades.csv", only=["counter", "breakout"])
 ```
 
-- **The label** is looked up in the `strategy` column, or `strat` if there's no `strategy` column. Use `--strategy-column NAME` (`strategy_column=` in Python) for another column.
+- **The labels** are looked up in the `strategy` column, or `strat` if there's no `strategy` column. Use `--strategy-column NAME` (`strategy_column=` in Python) for another column.
+- **Put them after the journal's file name,** or end them with another option: in `forex-journal --only counter trades.csv`, `trades.csv` would be taken as a label. Giving `--only` more than once, as in `--only counter --only breakout`, also works.
 - **Matching ignores case and surrounding spaces,** so `--only breakout` also selects `Breakout` and ` BREAKOUT `.
 - **Only the selected trades are checked.** Problems in other strategies' rows don't stop the run, and any reported problem still gives its row number in your file.
-- **An unknown label** is reported together with the labels the column does have.
-- **In Python, `only` also takes a list,** such as `only=["breakout", "continuation"]`.
+- **A label with no trades** is an error, so a mistyped one isn't silently left out. It's reported together with the labels the column does have.
 
 The results file and the summary then contain just those trades.
 

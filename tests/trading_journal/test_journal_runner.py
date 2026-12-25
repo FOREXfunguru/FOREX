@@ -606,6 +606,12 @@ def test_only_unknown_label_lists_the_labels(tmp_path):
                        match="no trades with strategy 'range'. The strategy "
                              "column has: BREAKOUT, Continuation, breakout"):
         load_journal(path, only="range")
+    # among several labels, one with no trades is an error too: a typo
+    with pytest.raises(JournalError,
+                       match="no trades with strategy 'braekout' or 'range'"):
+        load_journal(path, only=["continuation", "braekout", "range"])
+    with pytest.raises(JournalError, match="no strategy labels"):
+        load_journal(path, only=[])
 
 
 def test_run_journal_only(sample_csv):
@@ -620,6 +626,17 @@ def test_cli_only(sample_csv, tmp_path, capsys):
     assert pd.read_csv(output)["pair"].tolist() == ["GBP_AUD", "EUR_AUD", "CAD_JPY"]
     assert main([str(sample_csv), "--only", "range"]) == 1
     assert "no trades with strat 'range'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("only", [["--only", "counter", "cont"],
+                                  ["--only", "counter", "--only", "cont"]])
+def test_cli_only_several_labels(sample_csv, tmp_path, only):
+    output = tmp_path / "out.csv"
+    assert main([str(sample_csv), "-o", str(output), "--check"] + only) == 0
+    assert len(pd.read_csv(output)) == 0
+    assert main([str(sample_csv), "-o", str(output)] + only) == 0
+    assert pd.read_csv(output)["pair"].tolist() == [
+        "GBP_AUD", "EUR_AUD", "NZD_USD", "CAD_JPY"]
 
 
 # Dates as they come out of spreadsheets

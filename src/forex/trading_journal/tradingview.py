@@ -237,10 +237,10 @@ def main(argv=None) -> int:
                         help="where to write the script (default: "
                              "<journal>.pine, or <journal>_<label>.pine with "
                              "--only)")
-    parser.add_argument("--only", metavar="LABEL", action="append",
-                        help="draw only the trades with this label in the "
-                             "journal's strategy column, e.g. breakout. Give "
-                             "it more than once for several labels")
+    parser.add_argument("--only", metavar="LABEL", nargs="+", action="extend",
+                        help="draw only the trades with these labels in the "
+                             "journal's strategy column, e.g. --only breakout "
+                             "counter")
     parser.add_argument("--strategy-column", metavar="NAME",
                         help="column with the labels for --only (default: "
                              "strategy, or strat)")

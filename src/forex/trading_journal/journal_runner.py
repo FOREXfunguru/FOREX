@@ -409,7 +409,8 @@ def load_journal(path, sheet_name: str = "trading_journal",
     Arguments:
         only: keep only the trades with this strategy label (or any of a
               list of labels), e.g. "breakout". Case and surrounding spaces
-              are ignored. Only the kept trades are checked.
+              are ignored, and a label with no trades is an error. Only the
+              kept trades are checked.
         strategy_column: the column holding the labels. Defaults to the
                          first of STRATEGY_COLUMNS ("strategy", "strat")
                          the journal has.
@@ -482,14 +483,19 @@ def _select_strategy(df: pd.DataFrame, only, column: Optional[str],
     wanted = {str(label).strip().lower() for label in labels}
     normalised = df[column].map(
         lambda v: None if _missing(v) else str(v).strip().lower())
-    selected = df[normalised.isin(wanted)]
-    if selected.empty:
+    if not labels:
+        raise JournalError(f"{path}: no {column} labels to select trades by")
+    # every label must have trades, so a mistyped one isn't silently dropped
+    present = set(normalised.dropna())
+    unknown = [label for label in labels
+               if str(label).strip().lower() not in present]
+    if unknown:
         available = sorted({str(v).strip() for v in df[column] if not _missing(v)})
         raise JournalError(
             f"{path}: no trades with {column} "
-            f"{' or '.join(repr(label) for label in labels)}. "
+            f"{' or '.join(repr(label) for label in unknown)}. "
             f"The {column} column has: {', '.join(available)}")
-    return selected
+    return df[normalised.isin(wanted)]
 
 
 def _row_problems(row, zone: ZoneInfo = ZoneInfo("UTC")) -> List[Tuple[str, str]]:
@@ -1956,9 +1962,10 @@ def main(argv=None) -> int:
                              "problems: errors stop a trade being run, "
                              "warnings flag dates that look wrong. Downloads "
                              "no prices and needs no token")
-    parser.add_argument("--only", metavar="LABEL",
-                        help="analyse only the trades with this label in the "
-                             "journal's strategy column, e.g. breakout")
+    parser.add_argument("--only", metavar="LABEL", nargs="+", action="extend",
+                        help="analyse only the trades with these labels in "
+                             "the journal's strategy column, e.g. --only "
+                             "counter breakout")
     parser.add_argument("--strategy-column", metavar="NAME",
                         help="column with the labels for --only (default: "
                              "strategy, or strat)")
