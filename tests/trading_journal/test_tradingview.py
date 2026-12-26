@@ -22,7 +22,7 @@ def sample_csv(tmp_path):
 
 def calls(script):
     """The drawTrade calls in a script, as lists of their arguments."""
-    found = re.findall(r"^        drawTrade\((.*)\)$", script, re.M)
+    found = re.findall(r"^    drawTrade\((.*)\)$", script, re.M)
     return [re.split(r", (?=(?:[^()]*\([^()]*\))*[^()]*$)", c) for c in found]
 
 
@@ -45,10 +45,11 @@ def test_sample_journal(sample_csv):
     script = journal_to_pine(sample_csv)
     assert script.startswith("//@version=6\n")
     assert 'indicator("Trading journal", overlay = true' in script
-    assert "if barstate.islastconfirmedhistory" in script
-    # one block per pair, in alphabetical order
-    tickers = re.findall(r'if syminfo.ticker == "(\w+)"', script)
-    assert tickers == ["CADJPY", "EURAUD", "GBPAUD", "NZDUSD"]
+    # one block per pair, in alphabetical order, calling its function
+    blocks = re.findall(r'^if barstate.islastconfirmedhistory and '
+                        r'syminfo.ticker == "(\w+)"\n    trades(\w+)1\(\)$',
+                        script, re.M)
+    assert blocks == [(t, t) for t in ["CADJPY", "EURAUD", "GBPAUD", "NZDUSD"]]
     drawn = calls(script)
     assert [c[0] for c in drawn] == [
         '"CAD_JPY 24APR2007D"', '"EUR_AUD 04DEC2018D"',
@@ -134,6 +135,31 @@ def test_params(sample_csv):
         PineParams(default_candles=0)
     with pytest.raises(ValueError):
         PineParams(sr_candles=-1)
+
+
+def test_trades_in_short_functions(tmp_path):
+    # 5 trades of one pair, 2 to a function: 3 functions, called in one block
+    path = tmp_path / "journal.csv"
+    pd.DataFrame({
+        "id": [f"AUD_USD {d:02d}APR2025H8" for d in range(1, 6)],
+        "timeframe": ["H8"] * 5,
+        "start": [f"{d:02d}/04/25 10:00" for d in range(1, 6)],
+        "type": ["long"] * 5, "entry": [0.63] * 5, "SL": [0.62] * 5,
+        "TP": [0.65] * 5,
+    }).to_csv(path, index=False)
+    script = journal_to_pine(path, params=PineParams(trades_per_function=2))
+    functions = re.findall(r"^(trades\w+)\(\) =>\n((?:    drawTrade.*\n)+)",
+                           script, re.M)
+    assert [(name, body.count("drawTrade")) for name, body in functions] == [
+        ("tradesAUDUSD1", 2), ("tradesAUDUSD2", 2), ("tradesAUDUSD3", 1)]
+    assert script.endswith(
+        'if barstate.islastconfirmedhistory and syminfo.ticker == "AUDUSD"\n'
+        "    tradesAUDUSD1()\n    tradesAUDUSD2()\n    tradesAUDUSD3()\n")
+    # the trades in time order
+    assert [c[0] for c in calls(script)] == [
+        f'"AUD_USD {d:02d}APR2025H8"' for d in range(1, 6)]
+    with pytest.raises(ValueError):
+        PineParams(trades_per_function=0)
 
 
 def test_too_many_trades(sample_csv, caplog):

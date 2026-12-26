@@ -45,19 +45,27 @@ Without `-o`, the script goes next to the journal, as `trades.pine`, or `trades_
 | `--sr-candles` | `30` | candles before each trade where its SR line starts |
 | `--default-candles` | `20` | candles to draw a trade over when it has no end |
 
-The sample journal's "counter" trades, `forex-pine sample.csv --only counter`, give this script. Only its last part depends on the journal:
+The sample journal's "counter" trades, `forex-pine sample.csv --only counter`, give this script. Only its last two parts depend on the journal:
 
 ```
-if barstate.islastconfirmedhistory
-    if syminfo.ticker == "CADJPY"
-        drawTrade("CAD_JPY 24APR2007D", timestamp("UTC", 2007, 3, 24, 21, 0), timestamp("UTC", 2007, 4, 23, 21, 0), timestamp("UTC", 2007, 5, 13, 21, 0), 105.293, 106.04, 104.1725, 105.967)
-    if syminfo.ticker == "EURAUD"
-        drawTrade("EUR_AUD 04DEC2018D", timestamp("UTC", 2018, 11, 3, 22, 0), timestamp("UTC", 2018, 12, 3, 22, 0), timestamp("UTC", 2018, 12, 23, 22, 0), 1.54334, 1.53398, 1.55752, 1.54123)
-    if syminfo.ticker == "GBPAUD"
-        drawTrade("GBP_AUD 11OCT2018H12", timestamp("UTC", 2018, 9, 26, 20, 0), timestamp("UTC", 2018, 10, 11, 20, 0), timestamp("UTC", 2018, 10, 21, 20, 0), 1.86016, 1.87384, 1.83942, 1.87074)
+// each pair's trades, in functions short enough for Pine
+tradesCADJPY1() =>
+    drawTrade("CAD_JPY 24APR2007D", timestamp("UTC", 2007, 3, 24, 21, 0), timestamp("UTC", 2007, 4, 23, 21, 0), timestamp("UTC", 2007, 5, 13, 21, 0), 105.293, 106.04, 104.1725, 105.967)
+tradesEURAUD1() =>
+    drawTrade("EUR_AUD 04DEC2018D", timestamp("UTC", 2018, 11, 3, 22, 0), timestamp("UTC", 2018, 12, 3, 22, 0), timestamp("UTC", 2018, 12, 23, 22, 0), 1.54334, 1.53398, 1.55752, 1.54123)
+tradesGBPAUD1() =>
+    drawTrade("GBP_AUD 11OCT2018H12", timestamp("UTC", 2018, 9, 26, 20, 0), timestamp("UTC", 2018, 10, 11, 20, 0), timestamp("UTC", 2018, 10, 21, 20, 0), 1.86016, 1.87384, 1.83942, 1.87074)
+
+// once, on the last historical bar: only the trades of the chart's pair
+if barstate.islastconfirmedhistory and syminfo.ticker == "CADJPY"
+    tradesCADJPY1()
+if barstate.islastconfirmedhistory and syminfo.ticker == "EURAUD"
+    tradesEURAUD1()
+if barstate.islastconfirmedhistory and syminfo.ticker == "GBPAUD"
+    tradesGBPAUD1()
 ```
 
-Each `drawTrade` gives the trade's id, then three UTC times: where the SR line starts, the start and the end. Then come the entry, SL, TP and SR. The journal's start of 11/10/2018 21:00, UK summer time, is 20:00 UTC. The CAD/JPY trade has no TP, so it's worked out from its RR of 1.5.
+Each pair's trades are drawn by functions of at most 20 trades, `tradesCADJPY1`, `tradesCADJPY2` and so on, each called from a block of the pair's own: TradingView rejects a block that's too long, with "The if statement is too long". Each `drawTrade` gives the trade's id, then three UTC times: where the SR line starts, the start and the end. Then come the entry, SL, TP and SR. The journal's start of 11/10/2018 21:00, UK summer time, is 20:00 UTC. The CAD/JPY trade has no TP, so it's worked out from its RR of 1.5.
 
 ## Add it to TradingView
 
@@ -83,4 +91,4 @@ script = journal_to_pine("trades.csv", output="trades.pine", only="breakout",
                          params=PineParams(sr_candles=50))
 ```
 
-`pine_script(df)` writes the script for a journal already loaded with `load_journal`. `PineParams` holds the settings: `sr_candles` (30), `default_candles` (20), `end_column` (`"end"`) and `max_trades_per_pair` (250, above which it warns).
+`pine_script(df)` writes the script for a journal already loaded with `load_journal`. `PineParams` holds the settings: `sr_candles` (30), `default_candles` (20), `end_column` (`"end"`), `max_trades_per_pair` (250, above which it warns) and `trades_per_function` (20, the most trades drawn by one function).
