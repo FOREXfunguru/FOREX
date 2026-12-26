@@ -24,6 +24,7 @@ Or from the command line:
 """
 import argparse
 import logging
+import re
 import sys
 from collections import defaultdict
 from dataclasses import dataclass
@@ -57,6 +58,9 @@ class PineParams:
     # each trade uses 2 of each: a pair with more trades than this loses its
     # oldest ones on the chart
     max_trades_per_pair: int = 250
+    # Pine rejects a block that's too long ("The if statement is too long"),
+    # so each pair's trades are drawn by functions of at most this many
+    trades_per_function: int = 20
 
     def __post_init__(self):
         if self.sr_candles < 0:
@@ -64,10 +68,12 @@ class PineParams:
         if self.default_candles < 1:
             raise ValueError("default_candles must be at least 1, got "
                              f"{self.default_candles}")
+        if self.trades_per_function < 1:
+            raise ValueError("trades_per_function must be at least 1, got "
+                             f"{self.trades_per_function}")
 
 
-# The script's fixed part: settings, the drawing function and the start of
-# the block that draws once the chart's history has loaded
+# The script's fixed part: settings and the drawing function
 HEADER = '''//@version=6
 indicator({title}, overlay = true, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 500)
 
@@ -91,10 +97,16 @@ drawTrade(string id, int t0, int t1, int t2, float entry, float sl, float tp, fl
         label.new(t0, sr, "SR " + str.tostring(sr), xloc = xloc.bar_time, style = label.style_label_right, color = srColor, textcolor = color.white, size = size.small)
     if showIds
         label.new(t1, math.max(entry, tp, sl), id, xloc = xloc.bar_time, style = label.style_label_down, color = idBgColor, textcolor = idTextColor, size = size.normal)
-
-// once, on the last historical bar: only the trades of the chart's pair
-if barstate.islastconfirmedhistory
 '''
+
+# Before the functions that draw each pair's trades
+FUNCTIONS = '''
+// each pair's trades, in functions short enough for Pine'''
+
+# Before the blocks that call them once the chart's history has loaded, one
+# block per pair, so none gets longer with the number of pairs
+DRAW = '''
+// once, on the last historical bar: only the trades of the chart's pair'''
 
 
 def _pine_string(text: str) -> str:
@@ -178,12 +190,27 @@ def pine_script(df: pd.DataFrame, title: str = "Trading journal",
             f"{_pine_price(trade_tp(row))}, {_pine_price(row.get('SR'))})")
 
     lines = [HEADER.format(title=_pine_string(title)).rstrip("\n")]
+    if not by_ticker:
+        return "\n".join(lines) + "\n"
+    lines.append(FUNCTIONS)
+    functions: Dict[str, List[str]] = {}
+    size = params.trades_per_function
     for symbol, calls in sorted(by_ticker.items()):
         if len(calls) > params.max_trades_per_pair:
             logger.warning("%s has %d trades: TradingView shows only the last "
                            "%d", symbol, len(calls), params.max_trades_per_pair)
-        lines.append(f"    if syminfo.ticker == {_pine_string(symbol)}")
-        lines += [f"        {call}" for call in calls]
+        name = "trades" + re.sub(r"\W", "_", symbol)
+        functions[symbol] = []
+        for k in range(0, len(calls), size):
+            function = f"{name}{k // size + 1}"
+            functions[symbol].append(function)
+            lines.append(f"{function}() =>")
+            lines += [f"    {call}" for call in calls[k:k + size]]
+    lines.append(DRAW)
+    for symbol, names in functions.items():
+        lines.append("if barstate.islastconfirmedhistory and "
+                     f"syminfo.ticker == {_pine_string(symbol)}")
+        lines += [f"    {function}()" for function in names]
     return "\n".join(lines) + "\n"
 
 
@@ -277,7 +304,7 @@ def main(argv=None) -> int:
     except (JournalError, ValueError) as err:
         print(f"forex-pine: {err}", file=sys.stderr)
         return 1
-    trades = sum(line.startswith("        drawTrade(")
+    trades = sum(line.startswith("    drawTrade(")
                  for line in script.splitlines())
     print(f"wrote {trades} trades to {output}")
     return 0
