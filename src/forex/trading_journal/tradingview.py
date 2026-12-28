@@ -9,7 +9,10 @@ chart's pair the way TradingView's Long/Short Position tools do:
 - a grey line at the entry;
 - a dashed line at the trade's SR, starting a few candles before the trade
   so it shows outside the boxes, with a label giving its price;
-- a label with the trade's id.
+- a label with the trade's id;
+- for a pullback trade of forex-journal's results (pullback_calc "Y"), its
+  trend line (trend_line_calc), from its first candle body, through the
+  second, to where it is at the trade's candle (trend_line_price_calc).
 
 The trades are written into the script itself, because Pine can't read
 files: regenerate it and paste it again when the journal changes.
@@ -28,19 +31,30 @@ import re
 import sys
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional
 
 import pandas as pd
 
 from forex.params import tjournal_params
-from forex.trading_journal.journal_runner import (JournalError, _missing,
+from forex.trading_journal.journal_runner import (BOUNCE_TIME_FORMAT,
+                                                  NEW_YORK, PULLBACK_COLUMN,
+                                                  PULLBACK_COLUMNS, UTC,
+                                                  JournalError, _missing,
                                                   _zone, candle_period,
                                                   load_journal, parse_start,
                                                   to_utc)
 
 logger = logging.getLogger(__name__)
+
+# forex-journal's columns with a pullback trade's trend line: its two candle
+# bodies, and where it is at the trade's candle
+TREND_LINE_COLUMN = PULLBACK_COLUMNS[3]
+TREND_PRICE_COLUMN = PULLBACK_COLUMNS[4]
+
+# TradingView shows at most this many lines per script
+MAX_LINES = 500
 
 
 @dataclass
@@ -79,9 +93,11 @@ indicator({title}, overlay = true, max_boxes_count = 500, max_lines_count = 500,
 
 showSR = input.bool(true, "Show the SR level")
 showIds = input.bool(true, "Show trade ids")
+showTrendLines = input.bool(true, "Show the trend line of pullback trades")
 rewardColor = input.color(color.new(color.green, 80), "Reward (entry to TP)")
 riskColor = input.color(color.new(color.red, 80), "Risk (entry to SL)")
 srColor = input.color(color.blue, "SR level")
+trendColor = input.color(color.orange, "Trend line")
 idTextColor = input.color(color.black, "Trade id text")
 idBgColor = input.color(color.yellow, "Trade id background")
 
@@ -97,6 +113,12 @@ drawTrade(string id, int t0, int t1, int t2, float entry, float sl, float tp, fl
         label.new(t0, sr, "SR " + str.tostring(sr), xloc = xloc.bar_time, style = label.style_label_right, color = srColor, textcolor = color.white, size = size.small)
     if showIds
         label.new(t1, math.max(entry, tp, sl), id, xloc = xloc.bar_time, style = label.style_label_down, color = idBgColor, textcolor = idTextColor, size = size.normal)
+
+// a pullback trade's trend line: from a candle body (t1, p1), through
+// another, to where it is at the open of the trade's candle (t2, p2)
+drawTrendLine(int t1, float p1, int t2, float p2) =>
+    if showTrendLines
+        line.new(t1, p1, t2, p2, xloc = xloc.bar_time, color = trendColor, width = 2)
 '''
 
 # Before the functions that draw each pair's trades
@@ -140,6 +162,43 @@ def trade_tp(row) -> float:
     return row["entry"] + sign * row["RR"] * risk
 
 
+def _candle_open(d: datetime, timeframe: str) -> datetime:
+    """The open time of the candle of 'timeframe' that 'd' falls in, both
+    UTC. OANDA's candles open at 17:00 New York time and every 'timeframe'
+    from then."""
+    period = candle_period(timeframe)
+    ny = d.replace(tzinfo=UTC).astimezone(NEW_YORK)
+    anchor = ny.replace(hour=17, minute=0, second=0, microsecond=0)
+    if anchor > ny:
+        anchor -= timedelta(days=1)
+    opened = anchor + (ny - anchor) // period * period
+    return opened.astimezone(UTC).replace(tzinfo=None)
+
+
+def _trend_line(row, zone) -> Optional[str]:
+    """The drawTrendLine call for a pullback trade of forex-journal's
+    results: from the first point of its trend_line_calc to its
+    trend_line_price_calc at the open of the trade's candle, so through the
+    second point too. None for other trades, and for a journal without these
+    columns."""
+    if str(row.get(PULLBACK_COLUMN, "")).strip() != "Y":
+        return None
+    points, price = row.get(TREND_LINE_COLUMN), row.get(TREND_PRICE_COLUMN)
+    if points is None or _missing(points) or price is None or _missing(price):
+        return None
+    found = re.findall(r"(\d{2}/\d{2}/\d{4} \d{2}:\d{2}) (-?\d+(?:\.\d+)?)",
+                       str(points))
+    if len(found) != 2:
+        logger.warning("%s: can't read its %s (%r): no trend line",
+                       row.get("id", "a trade"), TREND_LINE_COLUMN, points)
+        return None
+    when, first = found[0]
+    t1 = to_utc(datetime.strptime(when, BOUNCE_TIME_FORMAT), zone)
+    t2 = _candle_open(row["start_utc"], row["timeframe"])
+    return (f"drawTrendLine({_pine_time(t1)}, {_pine_price(first)}, "
+            f"{_pine_time(t2)}, {_pine_price(price)})")
+
+
 def _trade_end(row, zone, params: PineParams) -> datetime:
     """A trade's end in UTC: its end column, or default_candles after its
     start when that's missing, unreadable or not after the start."""
@@ -169,13 +228,17 @@ def pine_script(df: pd.DataFrame, title: str = "Trading journal",
 
     Arguments:
         df: a journal as returned by load_journal, with start_utc and the
-            time zone in df.attrs["timezone"]. An SR column is optional.
+            time zone in df.attrs["timezone"]. An SR column is optional, and
+            so are forex-journal's pullback_calc, trend_line_calc and
+            trend_line_price_calc, which give the pullback trades' trend
+            lines.
         title: the indicator's name in TradingView
         params: PineParams; defaults to PineParams()
     """
     params = params or PineParams()
     zone = _zone(df.attrs.get("timezone"))
-    by_ticker: Dict[str, List[str]] = defaultdict(list)
+    # each pair's trades, each a list of the calls that draw it
+    by_ticker: Dict[str, List[List[str]]] = defaultdict(list)
     for _, row in df.sort_values("start_utc").iterrows():
         start = row["start_utc"]
         end = _trade_end(row, zone, params)
@@ -183,11 +246,14 @@ def pine_script(df: pd.DataFrame, title: str = "Trading journal",
         trade_id = row.get("id")
         if trade_id is None or _missing(trade_id):
             trade_id = f"{row['pair']} {row['start']:%d/%m/%Y %H:%M}"
-        by_ticker[ticker(row["pair"])].append(
-            f"drawTrade({_pine_string(str(trade_id).strip())}, "
-            f"{_pine_time(sr_from)}, {_pine_time(start)}, {_pine_time(end)}, "
-            f"{_pine_price(row['entry'])}, {_pine_price(row['SL'])}, "
-            f"{_pine_price(trade_tp(row))}, {_pine_price(row.get('SR'))})")
+        trade = [f"drawTrade({_pine_string(str(trade_id).strip())}, "
+                 f"{_pine_time(sr_from)}, {_pine_time(start)}, {_pine_time(end)}, "
+                 f"{_pine_price(row['entry'])}, {_pine_price(row['SL'])}, "
+                 f"{_pine_price(trade_tp(row))}, {_pine_price(row.get('SR'))})"]
+        trend_line = _trend_line(row, zone)
+        if trend_line is not None:
+            trade.append(trend_line)
+        by_ticker[ticker(row["pair"])].append(trade)
 
     lines = [HEADER.format(title=_pine_string(title)).rstrip("\n")]
     if not by_ticker:
@@ -195,17 +261,23 @@ def pine_script(df: pd.DataFrame, title: str = "Trading journal",
     lines.append(FUNCTIONS)
     functions: Dict[str, List[str]] = {}
     size = params.trades_per_function
-    for symbol, calls in sorted(by_ticker.items()):
-        if len(calls) > params.max_trades_per_pair:
+    for symbol, trades in sorted(by_ticker.items()):
+        trend_lines = sum(len(trade) - 1 for trade in trades)
+        if len(trades) > params.max_trades_per_pair:
             logger.warning("%s has %d trades: TradingView shows only the last "
-                           "%d", symbol, len(calls), params.max_trades_per_pair)
+                           "%d", symbol, len(trades), params.max_trades_per_pair)
+        elif 2 * len(trades) + trend_lines > MAX_LINES:
+            logger.warning("%s has %d trades and %d trend lines: TradingView "
+                           "shows only the last %d lines", symbol, len(trades),
+                           trend_lines, MAX_LINES)
         name = "trades" + re.sub(r"\W", "_", symbol)
         functions[symbol] = []
-        for k in range(0, len(calls), size):
+        for k in range(0, len(trades), size):
             function = f"{name}{k // size + 1}"
             functions[symbol].append(function)
             lines.append(f"{function}() =>")
-            lines += [f"    {call}" for call in calls[k:k + size]]
+            lines += [f"    {call}" for trade in trades[k:k + size]
+                      for call in trade]
     lines.append(DRAW)
     for symbol, names in functions.items():
         lines.append("if barstate.islastconfirmedhistory and "
@@ -306,7 +378,10 @@ def main(argv=None) -> int:
         return 1
     trades = sum(line.startswith("    drawTrade(")
                  for line in script.splitlines())
-    print(f"wrote {trades} trades to {output}")
+    trend_lines = sum(line.startswith("    drawTrendLine(")
+                      for line in script.splitlines())
+    with_lines = f", {trend_lines} with a trend line," if trend_lines else ""
+    print(f"wrote {trades} trades{with_lines} to {output}")
     return 0
 
 
