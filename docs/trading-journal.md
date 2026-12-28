@@ -138,7 +138,6 @@ The results file is your journal, with `id` and `pair` as its first two columns,
 | `exit_price` | the TP or SL price, or the last close on `timeout` |
 | `exit_time` | open time of the candle where the trade ended (the minute, if it ended in its entry candle), in the journal's time zone |
 | `pips` | profit, or loss if negative |
-| `both_hit` | whether one candle touched both the SL and the TP |
 | `divergence_calc` | `Y` or `N`: whether there was an RSI divergence at `start` on the trade's timeframe (see [RSI divergence](#rsi-divergence)) |
 | `divergence_D_calc` | the same on the daily chart |
 | `ic_calc` | open time of the trade's [indecision candle](#indecision-candle-ic), in the journal's time zone; empty when no candle qualifies |
@@ -147,8 +146,7 @@ The results file is your journal, with `id` and `pair` as its first two columns,
 | `cong_start_calc` | number of candles in the [congestion window](#congestion-after-the-ic) right after the IC, where the trade's side isn't in control; 0 if fewer than 3 |
 | `days_since_break_calc` | days since the [last clear break of the trade's `SR`](#days-since-the-level-broke): 5 daily closes in a row beyond it, above it for a short, below it for a long; 10000 if there's none in OANDA's history |
 | `break_time_calc` | open time of the break's last daily candle, in the journal's time zone |
-| `smma_calc` | the [SMMA 200](#smma-at-the-start) of the closes at the last candle completed before `start`, on the trade's timeframe |
-| `smma_distance_calc` | its distance from that candle's close, in pips: positive on the TP side (above the price for a long, below it for a short), negative on the SL side |
+| `smma_distance_calc` | how far the [SMMA 200](#smma-at-the-start) of the closes is from the close of the last candle completed before `start`, on the trade's timeframe, in pips: positive on the TP side (above the price for a long, below it for a short), negative on the SL side |
 | `trend_length_calc` | candles, on the trade's timeframe, in the [trend that brought the price to the `SR`](#the-trend-into-the-level), from its start to the first candle that reached the `SR`: a rise for a short, a fall for a long; 0 if the price was beyond the `SR` until `start` |
 | `trend_start_calc` | open time of the candle it started at, its lowest low for a short or highest high for a long, in the journal's time zone |
 | `retests_calc` | times the price reached the `SR` since then, each in a separate leg |
@@ -309,7 +307,7 @@ Before the short of October 2018, GBP/AUD last closed above 1.87074 from April 2
 
 ### SMMA at the start
 
-`smma_calc` is the smoothed moving average (SMMA) of the closes with length 200, as TradingView's Smoothed Moving Average (`ta.rma`) gives it: the plain average of the first 200 closes, then for each candle after them
+`smma_distance_calc` measures the smoothed moving average (SMMA) of the closes with length 200, as TradingView's Smoothed Moving Average (`ta.rma`) gives it: the plain average of the first 200 closes, then for each candle after them
 
 ```
 SMMA = (previous SMMA × 199 + close) / 200
@@ -320,13 +318,13 @@ It's taken at the last candle completed before `start`, on the trade's own timef
 - **positive:** the SMMA is on the TP side, above the price for a long or below it for a short: the price moves towards it if the trade works;
 - **negative:** it's on the SL side, behind the trade.
 
-The SMMA depends a little on the candle it starts from, less and less as candles go by, so it's calculated from the **2000 candles** before `start`: by then it has forgotten more than 99.98% of its starting point, and matches the one on a chart with more history. When OANDA has fewer, as in its first years, it uses those it has; with fewer than 200, the cells are empty. The closes are mid prices.
+The SMMA depends a little on the candle it starts from, less and less as candles go by, so it's calculated from the **2000 candles** before `start`: by then it has forgotten more than 99.98% of its starting point, and matches the one on a chart with more history. When OANDA has fewer, as in its first years, it uses those it has; with fewer than 200, the cell is empty. The closes are mid prices.
 
 On the two journals with SMA comments, trades tagged `support_sma` had the SMMA a median 25 pips away, 90% of them on the SL side, and `sma_hit_the_candle` a median 13 pips; the trades with no SMA tag, 164 pips.
 
-`--smma-timeframe D` (`smma_timeframe="D"` in Python) takes the SMMA on another timeframe. `--no-smma` (`smma=False`) leaves the columns out, and `run_journal(..., smma=SMMAParams(...))` uses other settings. The candles come in the same bulk downloads as the rest.
+`--smma-timeframe D` (`smma_timeframe="D"` in Python) takes the SMMA on another timeframe. `--no-smma` (`smma=False`) leaves the column out, and `run_journal(..., smma=SMMAParams(...))` uses other settings. The candles come in the same bulk downloads as the rest.
 
-In Python, `smma` in `forex.smma` calculates the SMMA of any list of numbers, and `smma_distance` its distance from a trade:
+The SMMA itself isn't in the results. In Python, `smma` in `forex.smma` calculates the SMMA of any list of numbers, and `smma_distance` both the SMMA and its distance from a trade:
 
 ```python
 from forex.api.oanda.connect import Connect
@@ -585,7 +583,7 @@ How trades are replayed:
 
 - **Only candles from the entry onwards count.** A TP or SL touched before the entry was reached is ignored.
 - **The entry candle is checked minute by minute.** The entry fills at the first 1-minute candle that reaches it. That can be a few minutes before `start`, since journals often record a trade just after it filled. An SL or TP touched earlier in that candle, before the fill, doesn't count. For example, an H8 trade started at 18:34 in the 14:00 candle isn't stopped out by a dip at 14:05. This costs one extra API request per trade. OANDA's oldest minute data has gaps (in 2008, for example, each day's minutes start at 03:00 UTC). When a candle's minutes don't reach its own low and high, they aren't trusted, and the whole candle is used instead.
-- **When one candle touches both the SL and the TP**, smaller candles are checked to see which came first (`H1` for daily trades, `M15` for `H4`), and `both_hit` is set. If a smaller candle touches both too, the SL is assumed to have come first.
+- **When one candle touches both the SL and the TP**, smaller candles are checked to see which came first (`H1` for daily and H8 trades, `M15` for `H4`). If a smaller candle touches both too, the SL is assumed to have come first.
 - **`--strategy`** chooses how the SL is managed while the trade is open: `fixed` (the default) never moves it; `unaware`, `aware`, `breakeven`, `tracking` and `trackingaware` are the [trade-management strategies](#trade-management-strategies) below. It isn't your journal's own strategy column: to pick trades by that, use `--only`.
 
 ### Mid or bid/ask prices

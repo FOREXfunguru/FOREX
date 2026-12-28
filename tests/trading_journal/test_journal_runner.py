@@ -289,7 +289,9 @@ def test_both_hit_resolved_with_smaller_candles(tmp_path, first, reason, pips):
         candles([(0.7100, 0.7120, 0.7090, 0.7110), BOTH]),
         hourly([FLAT, first, BOTH]))
     r = run_rows(tmp_path, LONG, fetcher).iloc[0]
-    assert (r["exit_reason"], r["pips"], r["both_hit"]) == (reason, pips, True)
+    assert (r["exit_reason"], r["pips"]) == (reason, pips)
+    # the results don't say that one candle touched both
+    assert "both_hit" not in r.index
 
 
 def test_both_hit_unresolved_counts_as_sl(tmp_path):
@@ -298,7 +300,7 @@ def test_both_hit_unresolved_counts_as_sl(tmp_path):
         candles([(0.7100, 0.7120, 0.7090, 0.7110), BOTH]),
         hourly([FLAT, BOTH]))
     r = run_rows(tmp_path, LONG, fetcher).iloc[0]
-    assert (r["exit_reason"], r["both_hit"]) == ("SL", True)
+    assert r["exit_reason"] == "SL"
 
 
 # Recent trades
@@ -372,20 +374,19 @@ def test_results_written(sample_csv, tmp_path, suffix):
     read = pd.read_csv if suffix == ".csv" else pd.read_excel
     # as written: pandas would read a lone boolean as 0.0 in a float column
     written = read(output, dtype={runner.REVERSAL_COLUMNS[0]: object})
-    assert list(written.columns[-35:]) == (runner.RESULT_COLUMNS
-                                           + runner.DIVERGENCE_COLUMNS
-                                           + [runner.IC_COLUMN,
-                                              runner.CONG_COLUMN]
-                                           + runner.BOUNCES_COLUMNS
-                                           + runner.BREAK_COLUMNS
-                                           + runner.SMMA_COLUMNS
-                                           + runner.TREND_COLUMNS
-                                           + [runner.COUNTERTREND_COLUMN]
-                                           + runner.PULLBACK_COLUMNS
-                                           + [runner.PULLBACK_COLUMN,
-                                              runner.RANGE_COLUMN]
-                                           + runner.REVERSAL_COLUMNS
-                                           + runner.SPIKE_COLUMNS)
+    expected = (runner.RESULT_COLUMNS
+                + runner.DIVERGENCE_COLUMNS
+                + [runner.IC_COLUMN, runner.CONG_COLUMN]
+                + runner.BOUNCES_COLUMNS
+                + runner.BREAK_COLUMNS
+                + [runner.SMMA_COLUMN]
+                + runner.TREND_COLUMNS
+                + [runner.COUNTERTREND_COLUMN]
+                + runner.PULLBACK_COLUMNS
+                + [runner.PULLBACK_COLUMN, runner.RANGE_COLUMN]
+                + runner.REVERSAL_COLUMNS
+                + runner.SPIKE_COLUMNS)
+    assert list(written.columns[-len(expected):]) == expected
     assert written["exit_reason"].tolist() == ["TP", "TP", "TP", "SL"]
     # on the trade's timeframe (H12 for the first trade, D for the others)
     # and on the daily chart
@@ -415,13 +416,12 @@ def test_results_written(sample_csv, tmp_path, suffix):
         "%Y-%m-%d %H:%M").fillna("").tolist() == ["2016-06-22 21:00",
                                                   "2018-01-23 22:00",
                                                   "2008-10-20 21:00", ""]
-    # the SMMA 200 at each start, on the trade's own timeframe, and its
-    # distance from the price: NZD_USD had crashed below it, which puts it
-    # far on the short's SL side
-    assert written[runner.SMMA_COLUMNS[0]].tolist() == [1.77989, 1.55379,
-                                                        0.72183, 101.567]
-    assert written[runner.SMMA_COLUMNS[1]].tolist() == [780.4, 107.5, -1355.8,
-                                                        418.5]
+    # the distance of the SMMA 200 from the price at each start, on the
+    # trade's own timeframe: NZD_USD had crashed below it, which puts it far
+    # on the short's SL side
+    assert written[runner.SMMA_COLUMN].tolist() == [780.4, 107.5, -1355.8, 418.5]
+    # the SMMA itself isn't written
+    assert "smma_calc" not in written.columns
     # the trend into each SR, after its last break, up to its first test:
     # GBP_AUD rose to its resistance from 8 August 2018, 90 H12 candles, the
     # dip of 21 September a retrace; CAD_JPY from the low of the yen
@@ -1105,7 +1105,7 @@ def test_minute_touching_sl_and_tp_counts_as_sl(tmp_path):
     minutes = minute_candles((T(26, 15), 0.9238, 0.9242),      # entry
                              (T(26, 16), 0.9210, 0.9290))      # SL and TP
     r = run_minutes(tmp_path, "2025-11-26 14:00:00", h8, minutes)
-    assert (r["exit_reason"], r["both_hit"]) == ("SL", True)
+    assert r["exit_reason"] == "SL"
 
 
 def test_minutes_with_gaps_are_not_used(tmp_path):
@@ -1216,7 +1216,7 @@ def test_sample_journal_bidask(sample_csv, tmp_path, capsys):
     results = pd.read_csv(output)
     assert results["exit_reason"].tolist() == ["TP", "TP", "TP", "SL"]
     assert not set(runner.BREAK_COLUMNS) & set(results.columns)
-    assert not set(runner.SMMA_COLUMNS) & set(results.columns)
+    assert runner.SMMA_COLUMN not in results.columns
     assert not set(runner.TREND_COLUMNS) & set(results.columns)
     assert runner.COUNTERTREND_COLUMN not in results.columns
     assert not set(runner.PULLBACK_COLUMNS) & set(results.columns)
@@ -1271,7 +1271,10 @@ def divergence_fetcher():
 def test_divergence_columns(tmp_path):
     fetcher = divergence_fetcher()
     results = divergence_journal(tmp_path, fetcher).set_index("id")
-    assert list(results.columns[-28:-26]) == runner.DIVERGENCE_COLUMNS
+    # right after the trade's results
+    cols = list(results.columns)
+    after = cols.index(runner.RESULT_COLUMNS[-1]) + 1
+    assert cols[after:after + 2] == runner.DIVERGENCE_COLUMNS
     got = {i: tuple(None if pd.isna(v) else v for v in row)
            for i, row in results[runner.DIVERGENCE_COLUMNS].iterrows()}
     assert got == {"short": ("Y", "N"),     # bearish divergence on H8 only
@@ -1307,16 +1310,17 @@ def test_no_divergence(tmp_path, monkeypatch):
     assert not set(runner.DIVERGENCE_COLUMNS) & set(results.columns)
     # and no countertrend_calc or pullback_calc, which need divergence;
     # range_calc doesn't with its default settings
-    assert list(results.columns[-31:]) == (runner.RESULT_COLUMNS
-                                           + [runner.IC_COLUMN, runner.CONG_COLUMN]
-                                           + runner.BOUNCES_COLUMNS
-                                           + runner.BREAK_COLUMNS
-                                           + runner.SMMA_COLUMNS
-                                           + runner.TREND_COLUMNS
-                                           + runner.PULLBACK_COLUMNS
-                                           + [runner.RANGE_COLUMN]
-                                           + runner.REVERSAL_COLUMNS
-                                           + runner.SPIKE_COLUMNS)
+    expected = (runner.RESULT_COLUMNS
+                + [runner.IC_COLUMN, runner.CONG_COLUMN]
+                + runner.BOUNCES_COLUMNS
+                + runner.BREAK_COLUMNS
+                + [runner.SMMA_COLUMN]
+                + runner.TREND_COLUMNS
+                + runner.PULLBACK_COLUMNS
+                + [runner.RANGE_COLUMN]
+                + runner.REVERSAL_COLUMNS
+                + runner.SPIKE_COLUMNS)
+    assert list(results.columns[-len(expected):]) == expected
 
 
 def test_cli_no_divergence(sample_csv, tmp_path):
@@ -1645,17 +1649,16 @@ def smma_journal(tmp_path, fetcher, body=LONG, **kwargs):
 def test_smma_columns(tmp_path):
     fetcher = offline_fetcher(smma_candles())
     r = smma_journal(tmp_path, fetcher)
-    assert r[runner.SMMA_COLUMNS[0]] == 0.69975
-    # above the price: the TP side of a long
-    assert r[runner.SMMA_COLUMNS[1]] == 97.5
+    # the SMMA is at 0.69975, above the price: the TP side of a long
+    assert r[runner.SMMA_COLUMN] == 97.5
     # and the SL side of a short
     short = LONG.replace("long,0.7100,0.6900,0.7300", "short,0.6800,0.7000,0.6600")
-    assert smma_journal(tmp_path, fetcher, short)[runner.SMMA_COLUMNS[1]] == -97.5
+    assert smma_journal(tmp_path, fetcher, short)[runner.SMMA_COLUMN] == -97.5
 
 
 def test_smma_with_too_few_candles(tmp_path):
     r = smma_journal(tmp_path, offline_fetcher(smma_candles(SMMA_CLOSES[6:])))
-    assert pd.isna(r[runner.SMMA_COLUMNS[0]]) and pd.isna(r[runner.SMMA_COLUMNS[1]])
+    assert pd.isna(r[runner.SMMA_COLUMN])
 
 
 def test_smma_settings_and_no_smma(tmp_path):
@@ -1664,18 +1667,18 @@ def test_smma_settings_and_no_smma(tmp_path):
     fetcher = offline_fetcher(smma_candles())
     # over the last 3 closes: the price itself
     r = smma_journal(tmp_path, fetcher, smma=SMMAParams(length=3, candles=3))
-    assert (r[runner.SMMA_COLUMNS[0]], r[runner.SMMA_COLUMNS[1]]) == (0.69, 0.0)
+    assert r[runner.SMMA_COLUMN] == 0.0
     r = smma_journal(tmp_path, fetcher, smma=False)
-    assert not set(runner.SMMA_COLUMNS) & set(r.index)
+    assert runner.SMMA_COLUMN not in r.index
 
 
 def test_smma_on_another_timeframe(tmp_path):
     # the same closes on H8 candles, and only 10 on the trade's daily chart
     h8 = smma_candles(granularity="H8", step=dt.timedelta(hours=8))
     fetcher = offline_fetcher(h8, smma_candles(SMMA_CLOSES[-10:]))
-    assert pd.isna(smma_journal(tmp_path, fetcher)[runner.SMMA_COLUMNS[1]])
+    assert pd.isna(smma_journal(tmp_path, fetcher)[runner.SMMA_COLUMN])
     r = smma_journal(tmp_path, fetcher, smma_timeframe="H8")
-    assert r[runner.SMMA_COLUMNS[1]] == 97.5
+    assert r[runner.SMMA_COLUMN] == 97.5
     with pytest.raises(ValueError, match="Unsupported timeframe"):
         smma_journal(tmp_path, fetcher, smma_timeframe="W")
 

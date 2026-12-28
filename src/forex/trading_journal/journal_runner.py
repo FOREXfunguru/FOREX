@@ -86,7 +86,7 @@ PRICES = {"mid": "M", "bidask": "MBA"}
 
 # Columns added to the journal by run_journal
 RESULT_COLUMNS = ["entered", "entry_time", "exit_reason", "exit_price",
-                  "exit_time", "pips", "both_hit"]
+                  "exit_time", "pips"]
 
 # Columns added by run_journal with divergence=True: whether there was a
 # regular RSI divergence at the trade's start, "Y" or "N" (see
@@ -119,11 +119,10 @@ BOUNCE_TIME_FORMAT = "%d/%m/%Y %H:%M"
 BREAK_COLUMNS = [f"days_since_break{DIVERGENCE_SUFFIX}",
                  f"break_time{DIVERGENCE_SUFFIX}"]
 
-# Columns added by run_journal with smma=True: the smoothed moving average
-# of the closes at the trade's start (see forex.smma), and how far it is from
-# the price then, in pips: positive on the TP side, negative on the SL side
-SMMA_COLUMNS = [f"smma{DIVERGENCE_SUFFIX}",
-                f"smma_distance{DIVERGENCE_SUFFIX}"]
+# Column added by run_journal with smma=True: how far the smoothed moving
+# average of the closes is from the price at the trade's start (see
+# forex.smma), in pips: positive on the TP side, negative on the SL side
+SMMA_COLUMN = f"smma_distance{DIVERGENCE_SUFFIX}"
 
 # Columns added by run_journal with trend=True: the trend that brought the
 # price to the trade's S/R level (see forex.trend): its length in candles,
@@ -1113,22 +1112,19 @@ def _smma_window(start: datetime, timeframe: str,
 
 
 def smma_at(row, fetcher: CandleFetcher, timeframe: str,
-            params: Optional[SMMAParams] = None) -> Tuple[Optional[float],
-                                                          Optional[float]]:
-    """The SMMA of the closes on 'timeframe' at a loaded journal row's
-    start, from the last 'candles' candles completed before it (see
-    forex.smma): its value, with one more decimal than a pip, and how far
-    it is from the last close, in pips, positive on the TP side. (None,
-    None) if there are fewer than 'length' candles."""
+            params: Optional[SMMAParams] = None) -> Optional[float]:
+    """How far the SMMA of the closes on 'timeframe' is from the last close
+    before a loaded journal row's start, in pips, positive on the TP side.
+    The SMMA comes from the last 'candles' candles completed before the
+    start (see forex.smma). None if there are fewer than 'length'
+    candles."""
     params = params or SMMAParams()
     start, period = _utc_start(row), candle_period(timeframe)
     w_start, w_end = _smma_window(start, timeframe, params)
     done = [c for c in fetcher.candles(row["pair"], timeframe, w_start, w_end).candles
             if c.time + period <= start]
     found = smma_distance(done[-params.candles:], row["type"], row["pair"], params)
-    if found is None:
-        return None, None
-    return round(found.smma, 1 - pip_location(row["pair"])), found.pips
+    return None if found is None else found.pips
 
 
 def cong_at(row, fetcher: CandleFetcher, end: datetime,
@@ -1354,8 +1350,7 @@ def run_trade(row, fetcher: CandleFetcher, strategy: str = "fixed",
 
     result = {"entered": False, "entry_time": None, "exit_reason": None,
               "exit_price": None, "exit_time": None, "pips": None,
-              "both_hit": False, "_entry_utc": None, "_exit_utc": None,
-              "_timeout_utc": None}
+              "_entry_utc": None, "_exit_utc": None, "_timeout_utc": None}
 
     trade.initialise(expires=expires, connect=False)
     if not trade.entered:
@@ -1375,7 +1370,6 @@ def run_trade(row, fetcher: CandleFetcher, strategy: str = "fixed",
             result["exit_reason"] = "open"
             return result
         raise
-    result["both_hit"] = trade.both_hit
     result["exit_reason"] = {"success": "TP", "failure": "SL",
                              "n.a.": "timeout", "future": "open"}[trade.outcome]
     if result["exit_reason"] != "open":
@@ -1466,10 +1460,10 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                 them out.
         breaks_timeframe: the timeframe breaks are looked for on (default
                           "D")
-        smma: add SMMA_COLUMNS, the smoothed moving average of the closes at
-              each trade's start and its distance from the price (see
+        smma: add SMMA_COLUMN, the distance of the smoothed moving average
+              of the closes from the price at each trade's start (see
               forex.smma), with the default settings or those of an
-              SMMAParams given here. False leaves them out.
+              SMMAParams given here. False leaves it out.
         smma_timeframe: the timeframe of the SMMA, e.g. "D"; by default each
                         trade's own
         trend: add TREND_COLUMNS, the trend that brought the price to each
@@ -1519,7 +1513,6 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
             exit_price   the TP or SL price, or the last close on timeout
             exit_time    open time of the candle where the trade ended
             pips         profit, or loss if negative
-            both_hit     whether one candle touched both the SL and the TP
         and, with 'divergence', DIVERGENCE_COLUMNS:
             divergence_calc    "Y" or "N": divergence on the trade's timeframe
             divergence_D_calc  "Y" or "N": divergence on the daily chart
@@ -1549,14 +1542,14 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                                    there's none in OANDA's history
             break_time_calc        open time of the break's last candle
         Both are empty without an SR, or with no candles before the start.
-        and, with 'smma', SMMA_COLUMNS:
-            smma_calc              the SMMA 200 of the closes, at the last
-                                   candle completed before the start
-            smma_distance_calc     its distance from that candle's close, in
-                                   pips: positive on the TP side (above the
-                                   price for a long, below it for a short),
-                                   negative on the SL side
-        Both are empty with fewer than 200 candles before the start.
+        and, with 'smma', SMMA_COLUMN:
+            smma_distance_calc     the distance of the SMMA 200 of the closes
+                                   from the close of the last candle
+                                   completed before the start, in pips:
+                                   positive on the TP side (above the price
+                                   for a long, below it for a short),
+                                   negative on the SL side. Empty with fewer
+                                   than 200 candles before the start.
         and, with 'trend', TREND_COLUMNS:
             trend_length_calc      candles from the start of the trend that
                                    brought the price to the SR, a rise for a
@@ -1770,9 +1763,8 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
         if smma_params is not None:
             for row, (_, journal_row) in zip(rows, df.iterrows()):
                 tf = smma_timeframe or journal_row["timeframe"]
-                (row[SMMA_COLUMNS[0]],
-                 row[SMMA_COLUMNS[1]]) = smma_at(journal_row, fetcher, tf,
-                                                 smma_params)
+                row[SMMA_COLUMN] = smma_at(journal_row, fetcher, tf,
+                                           smma_params)
         if trend_params is not None:
             for row, (_, journal_row) in zip(rows, df.iterrows()):
                 (row[TREND_COLUMNS[0]], row[TREND_COLUMNS[1]],
@@ -1850,7 +1842,7 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
              + ([CONG_COLUMN] if cong_params is not None else [])
              + (BOUNCES_COLUMNS if bounce_params is not None else [])
              + (BREAK_COLUMNS if break_params is not None else [])
-             + (SMMA_COLUMNS if smma_params is not None else [])
+             + ([SMMA_COLUMN] if smma_params is not None else [])
              + (TREND_COLUMNS if trend_params is not None else [])
              + ([COUNTERTREND_COLUMN] if ct_params is not None else [])
              + (PULLBACK_COLUMNS if pb_params is not None else [])
@@ -2012,10 +2004,9 @@ def main(argv=None) -> int:
                         help="timeframe to look for breaks on (default: "
                              "%(default)s)")
     parser.add_argument("--no-smma", action="store_true",
-                        help="don't add the smma_calc and smma_distance_calc "
-                             "columns (the SMMA 200 of the closes at each "
-                             "trade's start, and its distance from the price "
-                             "in pips)")
+                        help="don't add the smma_distance_calc column (the "
+                             "distance of the SMMA 200 of the closes from the "
+                             "price at each trade's start, in pips)")
     parser.add_argument("--smma-timeframe", metavar="TF",
                         help="timeframe of the SMMA, e.g. D (default: each "
                              "trade's own)")
