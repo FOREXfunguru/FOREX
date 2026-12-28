@@ -200,7 +200,8 @@ The settings of `is_range` (see [Range trades](trading-journal.md#range-trades))
 |---|---|---|
 | `min_bounces` | `3` | at least this many bounces off the level before the start, as `bounces_calc` counts them |
 | `min_retrace` | `0.35` | the price gave back more than this share of the trend the trade goes with, as `retracement_calc` measures it ... |
-| `line_breaks` | `10` | ... and closed beyond that trend's line more than this many times since its top |
+| `line_breaks` | `10` | ... and closed beyond that trend's line more than this many times since its top ... |
+| `ended_retrace` | `0.95` | ... or gave back at least this share of it, however fast: a quick return to the level leaves no time to close beyond the line |
 | `max_trend` | `50` | the trend into the level, up to its first test, is shorter than this many candles |
 | `max_days` | `365` | the level last broke clearly less than this many days before the start |
 | `no_divergence` | `False` | no divergence is allowed at the start, on the trade's timeframe or the daily chart |

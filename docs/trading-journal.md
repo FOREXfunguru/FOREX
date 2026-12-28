@@ -429,7 +429,7 @@ The cells are empty when the trade has no `SR`, and the line's when the bodies f
 `range_calc` is `Y` when the trade's level has turned the price back several times, and the trade shows the signs of neither a pullback nor a countertrend one. For a long (a short is the mirror image):
 
 1. **bounces:** `bounces_calc` is **3** or more;
-2. **the rise before it has ended:** the price gave back more than **35%** of the trend the trade goes with (`retracement_calc`), and closed below its trend line more than **10** times since its top (`trend_line_breaks_calc`). A [pullback](#pullback-trades) gives back less and holds its line;
+2. **the rise before it has ended:** the price gave back more than **35%** of the trend the trade goes with (`retracement_calc`), and either closed below its trend line more than **10** times since its top (`trend_line_breaks_calc`), or gave back at least **95%** of it. A [pullback](#pullback-trades) gives back less and holds its line. When the price falls straight back to the level, there's no time for many closes below the line, but giving back nearly the whole rise ends it as well;
 3. **a short fall into the level:** `trend_length_calc` is less than **50** candles. A [countertrend](#countertrend-trades) trade's trend is longer;
 4. **the level is fairly new:** `days_since_break_calc` is less than **365**. Countertrend trades' levels have mostly held for longer.
 
@@ -437,14 +437,16 @@ The defaults favour being right over finding every range trade. They were chosen
 
 | Journal | Range trades found | `Y` that are ranges |
 |---|---|---|
-| chosen on (212 trades) | 27 of 63 | 73% |
-| checked on (176 trades) | 22 of 55 | 73% |
+| chosen on (212 trades) | 30 of 63 | 75% |
+| checked on (176 trades) | 23 of 55 | 72% |
 
-Most of the trades it marks `Y` wrongly, 12 of 18, were labelled countertrend trades with a short trend into the level. It never marks `Y` a trade that `pullback_calc` or `countertrend_calc` marks `Y`. With fewer signs it's right less often: without the line breaks, it finds 38 and 29, right 62% of the time on both; without the trend into the level, 28 and 29, right 60% and 57%.
+The 95% give-back was chosen on both journals. With the line breaks alone, it found 27 and 22, right 73% of the time on both.
 
-A divergence isn't one of the signs: one was found at the start of 46 of the 118 range trades. Requiring none finds 16 and 19, right 80% and 70% of the time.
+Most of the trades it marks `Y` wrongly, 13 of 19, were labelled countertrend trades with a short trend into the level. It never marks `Y` a trade that `pullback_calc` or `countertrend_calc` marks `Y`. With fewer signs it's right less often: without the line breaks, it finds 38 and 29, right 62% of the time on both; without the trend into the level, 31 and 30, right 62% and 57%.
 
-The cell is empty when the trade has no `SR`, and `N` when the trend the trade goes with has no line. It needs the bounces, breaks, trend and pullback columns: without one of them it's left out, with a warning, and `--no-bounces`, `--no-breaks`, `--no-trend` and `--no-pullback` leave it out too. `--no-range` (`range_setup=False` in Python) leaves it out, and `run_journal(..., range_setup=RangeParams(...))` uses other settings, such as `min_bounces=4`, or `no_divergence=True`, which needs the divergence columns.
+A divergence isn't one of the signs: one was found at the start of 46 of the 118 range trades. Requiring none finds 17 and 19, right 81% and 68% of the time.
+
+The cell is empty when the trade has no `SR`, and `N` when the trend the trade goes with has no line, unless the price gave back 95% of it. It needs the bounces, breaks, trend and pullback columns: without one of them it's left out, with a warning, and `--no-bounces`, `--no-breaks`, `--no-trend` and `--no-pullback` leave it out too. `--no-range` (`range_setup=False` in Python) leaves it out, and `run_journal(..., range_setup=RangeParams(...))` uses other settings, such as `min_bounces=4`, or `no_divergence=True`, which needs the divergence columns.
 
 ### Reversal after the SL
 

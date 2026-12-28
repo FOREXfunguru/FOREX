@@ -11,9 +11,11 @@ forex.pullback) nor a countertrend one (see forex.countertrend). For a long:
    start, from the trade's side (see forex.bounces);
 2. **the rise before it has ended:** the price gave back more than
    'min_retrace' of the trend the trade goes with, down to the level, and
-   closed below its trend line more than 'line_breaks' times since its top
-   (see forex.pullback). A pullback trade's trend gives back less and holds
-   its line;
+   either closed below its trend line more than 'line_breaks' times since
+   its top, or gave back at least 'ended_retrace' of it (see
+   forex.pullback). A pullback trade's trend gives back less and holds its
+   line. A fast return to the level leaves no time for many closes below
+   the line, but giving back nearly the whole rise ends it as well;
 3. **a short fall into the level:** the trend that brought the price to it
    is shorter than 'max_trend' candles (see forex.trend). A countertrend
    trade's is longer;
@@ -29,9 +31,9 @@ forex.pullback) nor a countertrend one (see forex.countertrend). For a long:
 A short is the mirror image: the trend it goes with is a fall, and the one
 into its level a rise.
 
-On two journals whose setups were labelled by hand, the defaults find 27 of
-the 63 range trades in one, 73% of the trades they flag being range ones,
-and 22 of the 55 in the other, 73%. Most of the others are countertrend
+On two journals whose setups were labelled by hand, the defaults find 30 of
+the 63 range trades in one, 75% of the trades they flag being range ones,
+and 23 of the 55 in the other, 72%. Most of the others are countertrend
 trades with a short trend into the level.
 """
 from dataclasses import dataclass
@@ -47,8 +49,11 @@ class RangeParams:
     # with (a pullback trade gives back 0.35 or less, see PullbackParams)
     min_retrace: float = 0.35
     # ... and closed beyond its trend line more than this many times since
-    # its top (a pullback trade's does 5 times or fewer)
+    # its top (a pullback trade's does 5 times or fewer) ...
     line_breaks: int = 10
+    # ... or gave back at least this share of it, however fast: a quick
+    # return to the level leaves no time to close beyond the line
+    ended_retrace: float = 0.95
     # the trend into the level is shorter than this many candles (a
     # countertrend trade's is at least 50, see CountertrendParams)
     max_trend: int = 50
@@ -58,8 +63,8 @@ class RangeParams:
     no_divergence: bool = False
 
     def __post_init__(self):
-        for name in ("min_bounces", "min_retrace", "line_breaks", "max_trend",
-                     "max_days"):
+        for name in ("min_bounces", "min_retrace", "line_breaks",
+                     "ended_retrace", "max_trend", "max_days"):
             if getattr(self, name) < 0:
                 raise ValueError(
                     f"{name} can't be negative, got {getattr(self, name)}")
@@ -92,7 +97,8 @@ def is_range(bounces: Optional[int], days_since_break: Optional[int],
         True or False; None if a sign it needs can't be told: no bounces,
         days or trend (the trade has no SR, or too few candles), or, when no
         divergence is allowed, neither divergence "Y" and one of them
-        unknown. False without a trend the trade goes with, or a line for it.
+        unknown. False without a trend the trade goes with, or without a
+        line for it unless the price gave back 'ended_retrace' of it.
     """
     p = params or RangeParams()
     if bounces is None or days_since_break is None or trend_length is None:
@@ -100,10 +106,12 @@ def is_range(bounces: Optional[int], days_since_break: Optional[int],
     if (bounces < p.min_bounces or days_since_break >= p.max_days
             or trend_length >= p.max_trend):
         return False
-    # nothing that ended: no trend the trade goes with, or no line for it
-    if retracement is None or line_breaks is None:
+    # no trend the trade goes with
+    if retracement is None or retracement <= p.min_retrace:
         return False
-    if retracement <= p.min_retrace or line_breaks <= p.line_breaks:
+    # it ended: its line broke many times, or nearly all of it was given back
+    broke = line_breaks is not None and line_breaks > p.line_breaks
+    if not broke and retracement < p.ended_retrace:
         return False
     if not p.no_divergence:
         return True
