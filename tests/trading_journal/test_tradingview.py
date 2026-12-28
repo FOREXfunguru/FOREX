@@ -26,6 +26,12 @@ def calls(script):
     return [re.split(r", (?=(?:[^()]*\([^()]*\))*[^()]*$)", c) for c in found]
 
 
+def trend_lines(script):
+    """The drawTrendLine calls in a script, as lists of their arguments."""
+    found = re.findall(r"^    drawTrendLine\((.*)\)$", script, re.M)
+    return [re.split(r", (?=(?:[^()]*\([^()]*\))*[^()]*$)", c) for c in found]
+
+
 def test_ticker():
     assert ticker("AUD_USD") == "AUDUSD"
     assert ticker("xau_usd") == "XAUUSD"
@@ -54,6 +60,8 @@ def test_sample_journal(sample_csv):
     assert [c[0] for c in drawn] == [
         '"CAD_JPY 24APR2007D"', '"EUR_AUD 04DEC2018D"',
         '"GBP_AUD 11OCT2018H12"', '"NZD_USD 07NOV2008D"']
+    # a journal without forex-journal's pullback columns: no trend lines
+    assert trend_lines(script) == []
 
 
 def test_times_and_prices(sample_csv):
@@ -121,6 +129,74 @@ def test_end_column(tmp_path, caplog):
     # quotes in an id are escaped; a missing SR is na
     assert drawn[1][0] == '"EUR_GBP \\"odd\\" id"'
     assert drawn[1][-1] == "na"
+
+
+@pytest.fixture
+def results_csv(tmp_path):
+    """Trades with forex-journal's pullback columns, times in UK time."""
+    line = "01/10/2026 06:00 1.18250; 16/10/2026 14:00 1.17314"
+    path = tmp_path / "results.csv"
+    pd.DataFrame({
+        "id": ["EUR_USD winter", "EUR_USD not a pullback", "EUR_USD no line",
+               "EUR_GBP summer", "AUD_NZD daily", "AUD_NZD bad line"],
+        "timeframe": ["H8", "H8", "H8", "H8", "D", "D"],
+        "start": ["03/11/26 07:30", "04/11/26 10:00", "05/11/26 10:00",
+                  "10/06/26 23:16", "15/01/25 10:00", "16/01/25 10:00"],
+        "type": ["short", "short", "short", "long", "long", "long"],
+        "entry": [1.163, 1.163, 1.163, 0.863, 1.10, 1.10],
+        "SL": [1.171, 1.171, 1.171, 0.861, 1.09, 1.09],
+        "TP": [1.145, 1.145, 1.145, 0.867, 1.12, 1.12],
+        "pullback_calc": ["Y", "N", "Y", "Y", "Y", "Y"],
+        "trend_line_calc": [line, line, None,
+                            "01/06/2026 06:00 0.86000; 05/06/2026 14:00 0.86100",
+                            "01/01/2025 22:00 1.08000; 08/01/2025 22:00 1.09000",
+                            "soon"],
+        "trend_line_price_calc": [1.16321, 1.16321, None, 0.8622, 1.095, 1.1],
+    }).to_csv(path, index=False)
+    return path
+
+
+def test_pullback_trend_lines(results_csv, caplog):
+    script = journal_to_pine(results_csv)
+    # only for the pullback trades with a line: from its first point, in UTC,
+    # to its price at the open of the trade's candle, also in UTC
+    assert trend_lines(script) == [
+        # a daily candle opens at 17:00 New York time, 22:00 UTC in winter
+        ['timestamp("UTC", 2025, 1, 1, 22, 0)', "1.08",
+         'timestamp("UTC", 2025, 1, 14, 22, 0)', "1.095"],
+        # an H8 one at 21:00, 05:00 and 13:00 UTC in summer
+        ['timestamp("UTC", 2026, 6, 1, 5, 0)', "0.86",
+         'timestamp("UTC", 2026, 6, 10, 21, 0)', "0.8622"],
+        # and at 22:00, 06:00 and 14:00 in winter
+        ['timestamp("UTC", 2026, 10, 1, 5, 0)', "1.1825",
+         'timestamp("UTC", 2026, 11, 3, 6, 0)', "1.16321"]]
+    # each right after its trade, in the same function
+    assert re.search(r'drawTrade\("EUR_USD winter".*\n    drawTrendLine\(', script)
+    assert "AUD_NZD bad line: can't read its trend_line_calc" in caplog.text
+    # every trade is still drawn
+    assert len(calls(script)) == 6
+
+
+def test_cli_trend_lines(results_csv, tmp_path, capsys):
+    assert main([str(results_csv), "-o", str(tmp_path / "out.pine")]) == 0
+    assert "wrote 6 trades, 3 with a trend line, to" in capsys.readouterr().out
+
+
+def test_too_many_lines(tmp_path, caplog):
+    # 200 pullback trades of one pair: 400 lines for the trades, 200 trend lines
+    path = tmp_path / "results.csv"
+    pd.DataFrame({
+        "id": [f"AUD_USD {k}" for k in range(200)],
+        "timeframe": ["H8"] * 200,
+        "start": [f"{1 + k % 28:02d}/{1 + k // 28:02d}/25 10:00" for k in range(200)],
+        "type": ["long"] * 200, "entry": [0.63] * 200, "SL": [0.62] * 200,
+        "TP": [0.65] * 200, "pullback_calc": ["Y"] * 200,
+        "trend_line_calc": ["01/01/2024 06:00 0.60000; 01/02/2024 06:00 0.61000"] * 200,
+        "trend_line_price_calc": [0.62] * 200,
+    }).to_csv(path, index=False)
+    journal_to_pine(path)
+    assert ("AUDUSD has 200 trades and 200 trend lines: TradingView shows only "
+            "the last 500 lines") in caplog.text
 
 
 def test_params(sample_csv):
