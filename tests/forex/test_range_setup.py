@@ -24,6 +24,11 @@ RANGE = dict(bounces=4, days_since_break=100, trend_length=20,
     ({"days_since_break": 0}, True),
     ({"retracement": None}, False),     # no trend the trade goes with
     ({"line_breaks": None}, False),     # no line for it
+    # a fast return to the level: the line barely broke, but nearly all the
+    # rise was given back
+    ({"line_breaks": 2, "retracement": 0.95}, True),
+    ({"line_breaks": 2, "retracement": 0.94}, False),
+    ({"line_breaks": None, "retracement": 0.97}, True),
     ({"bounces": None}, None),          # no SR, or too few candles
     ({"days_since_break": None}, None),
     ({"trend_length": None}, None),
@@ -57,11 +62,15 @@ def test_settings():
                     max_trend=1000, max_days=20000)
     assert is_range(1, 10000, 200, 0.01, 1, params=p) is True
     assert is_range(0, 10000, 200, 0.01, 1, params=p) is False
+    # the line breaks alone: a give-back of more than 1 never ends the trend
+    p = RangeParams(ended_retrace=1.01)
+    assert is_range(**{**RANGE, "line_breaks": 2, "retracement": 1.0},
+                    params=p) is False
 
 
 @pytest.mark.parametrize("kwargs", [{"min_bounces": -1}, {"min_retrace": -0.1},
                                     {"line_breaks": -1}, {"max_trend": -1},
-                                    {"max_days": -1}])
+                                    {"max_days": -1}, {"ended_retrace": -0.1}])
 def test_bad_settings(kwargs):
     with pytest.raises(ValueError):
         RangeParams(**kwargs)
