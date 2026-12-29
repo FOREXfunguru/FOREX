@@ -138,7 +138,8 @@ The settings of `find_last_break` (see [Days since the level broke](trading-jour
 | Name | Default | Used for |
 |---|---|---|
 | `sr_pips` | `10` | half-width of the level's area, in pips |
-| `min_candles` | `5` | a clear break is at least this many closes in a row beyond the far side of the area; fewer, and the price often comes back to test the level again |
+| `min_candles` | `5` | a clear break is at least this many closes beyond the far side of the area, out of `min_candles` + `max_back` in a row; fewer, and the price often comes back to test the level again |
+| `max_back` | `1` | closes back on the trade's side that don't end a break: `1` makes it 5 of 6 closes, `0` needs them all in a row |
 | `lookback_days` | `10000` | days before a trade's start that `forex-journal` looks for a break in: more than OANDA's history; `find_last_break` itself uses all the candles it's given |
 | `never` | `10000` | the days `forex-journal` gives when there's no break in that time |
 

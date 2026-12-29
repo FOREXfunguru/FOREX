@@ -43,8 +43,20 @@ def test_a_short_poke_is_no_break():
     assert short([BELOW] * 5 + [ABOVE] * 4 + [BELOW] * 2) is None
 
 
-def test_the_closes_must_be_in_a_row():
-    assert short([ABOVE] * 3 + [BELOW] + [ABOVE] * 3 + [BELOW]) is None
+def test_one_close_back_is_still_the_break():
+    # 5 closes above the area out of 6, one of them back below
+    b = short([BELOW] * 3 + [ABOVE] * 3 + [BELOW] + [ABOVE] * 2 + [BELOW] * 3)
+    assert (b.first.time, b.last.time) == (T0 + DAY * 3, T0 + DAY * 8)
+    # with no closes back allowed, they must all be in a row
+    assert short([BELOW] * 3 + [ABOVE] * 3 + [BELOW] + [ABOVE] * 2 + [BELOW] * 3,
+                 max_back=0) is None
+
+
+def test_the_closes_must_be_close_together():
+    # two closes back in a row end it: 3 and 3 are two short pokes
+    assert short([ABOVE] * 3 + [BELOW] * 2 + [ABOVE] * 3 + [BELOW]) is None
+    # every other close above: 6 of 12, never 5 of 6
+    assert short([ABOVE, BELOW] * 6) is None
 
 
 def test_closes_inside_the_area_or_wicks_are_no_break():
@@ -95,7 +107,7 @@ def test_invalid_type():
 
 
 @pytest.mark.parametrize("kwargs", [{"sr_pips": -1}, {"min_candles": 0},
-                                    {"lookback_days": 0}])
+                                    {"max_back": -1}, {"lookback_days": 0}])
 def test_bad_settings(kwargs):
     with pytest.raises(ValueError):
         BreakParams(**kwargs)
