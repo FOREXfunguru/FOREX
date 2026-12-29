@@ -461,7 +461,7 @@ def test_results_written(sample_csv, tmp_path, suffix):
     assert written[runner.PULLBACK_COLUMNS[5]].tolist() == [993, 23, 0, 11]
     assert written[runner.PULLBACK_COLUMNS[6]].tolist() == ["N", "N", "N", "N"]
     assert written[runner.PULLBACK_COLUMN].tolist() == ["N", "N", "Y", "N"]
-    # EUR_AUD's long: 3 bounces off a support broken 314 days before, a fall
+    # EUR_AUD's long: 3 bounces off a support broken 308 days before, a fall
     # of 38 candles into it, and 87% of the rise before given back, its line
     # broken 23 times. CAD_JPY's short has all that but a level never broken
     assert written[runner.RANGE_COLUMN].tolist() == ["N", "Y", "N", "N"]
