@@ -411,10 +411,11 @@ def test_results_written(sample_csv, tmp_path, suffix):
     # 2018 were a false break, so its last clear one is the 8 closes of
     # January 2018; CAD_JPY never closed above 105.967 between the start of
     # OANDA's history, in 2004, and the trade
-    assert written[runner.BREAK_COLUMNS[0]].tolist() == [841, 314, 17, 10000]
+    # EUR_AUD's break went on past one close back above its support
+    assert written[runner.BREAK_COLUMNS[0]].tolist() == [841, 308, 17, 10000]
     assert pd.to_datetime(written[runner.BREAK_COLUMNS[1]]).dt.strftime(
         "%Y-%m-%d %H:%M").fillna("").tolist() == ["2016-06-22 21:00",
-                                                  "2018-01-23 22:00",
+                                                  "2018-01-29 22:00",
                                                   "2008-10-20 21:00", ""]
     # the distance of the SMMA 200 from the price at each start, on the
     # trade's own timeframe: NZD_USD had crashed below it, which puts it far
