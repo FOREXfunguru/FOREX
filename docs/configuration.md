@@ -161,6 +161,7 @@ The settings of `find_trend` (see [The trend into the level](trading-journal.md#
 | `atr_candles` | `100` | the ATR is the average range of this many candles, the last before the start |
 | `sr_atr` | `0.25` | half-width of the level's area, in ATRs: the price reaches the level when it gets this close to `SR`. In ATRs rather than pips, so the area is as narrow on a pair with small pips, like USD/THB, as on the others |
 | `max_retrace` | `0.618` | a pullback low that gave back at most this share of the rise (the fall, for a long) from the swing low before it is a retrace in the trend, not its start; `0` makes every pullback of `swing_atr` ATRs a new start |
+| `tested_retrace` | `0.382` | a swing low (high) after the price came up (down) to the level from a lower (higher) low is a pullback between tests of the level, not the trend's start, if it gave back at most this share of that move; `0` turns the check off |
 | `lookback` | `3000` | completed candles before a trade's start that `forex-journal` looks for the trend's start in; `find_trend` itself uses all the candles it's given |
 | `range_touches` | `2` | a range at the trend's start: the price touched a high (a low, for a long) at least this many times before leaving the range through it, and the trend starts where it left; `0` turns the rule off |
 | `range_swing_atr` | `2.0` | the touches are swing highs (lows) of this many ATRs ... |

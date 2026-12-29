@@ -348,7 +348,7 @@ For the short of 11 October 2018, after GBP/AUD's rally, the SMMA was 780 pips b
 1. **swings:** a swing low is a low the price then rose at least **4 ATRs** from, and a swing high one it then fell 4 ATRs from. Smaller moves are part of the leg they're in. The ATR is the average range (high − low) of the last 100 candles, so this means the same on quiet and volatile pairs;
 2. **walking back** from `start` through the swing lows, a low isn't where the trend started if:
    - the price went lower after it;
-   - the price had reached the level before falling to it: that low is a pullback between tests of the level, and the trend began before the first test;
+   - the price had reached the level before falling to it: that low is a pullback between tests of the level, and the trend began before the first test. That's so if the price reached the level since the swing low before it, or if it had come up to the level from a lower low and the low gave back no more than **38.2%** of that rise;
    - it's a **retrace**: it gave back no more than **61.8%** of the rise from the swing low before it, and the trend went on after it;
 3. the trend's start is the first low that is none of these: the lowest point before the price rose to the level;
 4. **a range at the start:** if the price then went sideways under a high it touched at least **twice** before rising through it, the trend starts where it left the range: at the lowest low between the last touch and the first close more than **a quarter of an ATR** above that high. The touches are swing highs of **2 ATRs** within **1 ATR** of the first one, and the range has to last at least **45 candles** from the start. If the price makes a high further above the first one before the range, the trend had already made progress: there's no range at its start. Nor is there one if the range was a pullback in a **rising channel**: the range's top and at least 2 later swing highs, one of them after the close that left the range, lie within **a quarter of an ATR** of a line that rose more than 1 ATR from the top to that close, and the price stayed between that line and a parallel one through the trend's start, closing no more than a quarter of an ATR outside them. If the price fell out of the channel, the trend started again where it left the range;
@@ -356,7 +356,9 @@ For the short of 11 October 2018, after GBP/AUD's rally, the SMMA was 780 pips b
 
 The level is reached when the price gets within **a quarter of an ATR** of `SR`. On the H8 trades of two journals, that's a median of 9 pips, from 1.6 for ZAR/JPY and 4 for USD/THB to over 20 for GBP/JPY and CHF/JPY: a width in pips would be too wide on some pairs and too narrow on others. The walk never goes back past the [last clear break of the level](#days-since-the-level-broke): the price can't have started rising to a resistance while it was above it. When the price was beyond the level until the trade, `trend_length_calc` is 0. Without a break, it goes back up to 3000 candles.
 
-Hand-picked trend starts vary a lot, so the length doesn't often match one measured by hand: on 150 countertrend trades, 47 agree to within 5 candles or 10%, against 36 if every pullback of 4 ATRs started the trend again. Swings of 5 ATRs would make 50 agree, but would make `countertrend_calc` less accurate. Without the channel check, the range rule would make 45 agree. With it, as many agree as without the rule, and the start is where it was picked by hand on the trades where the price ranged first. The length does separate the setups: the median is 60 candles for countertrend trades, 10 for pullbacks and 25 for ranges. `retests_calc` matches 66 of 149 hand counts.
+Hand-picked trend starts vary a lot, so the length doesn't often match one measured by hand: on 150 countertrend trades, 45 agree to within 5 candles or 10%, against 34 if every pullback of 4 ATRs started the trend again. Swings of 5 ATRs would make 47 agree, but would make `countertrend_calc` less accurate. Without the channel check, the range rule would make 43 agree, against 44 without the rule, and with the check the start is where it was picked by hand on the trades where the price ranged first. The length does separate the setups: the median is 74 candles for countertrend trades, 10 for pullbacks and 25 for ranges. `retests_calc` matches 70 of 150 hand counts.
+
+The 38.2% for a pullback after a rise from a lower low was chosen on both journals. Without that check, 47 lengths agree, but on the 28 trades whose length it changes and that have a hand length, it moves 20 closer to the hand length and 8 further away. It also finds 7 more countertrend trades at the same accuracy. With no limit on the give-back, it moves as many away as closer, some by over a thousand candles, when the price fell back far below the level for months after an old test.
 
 `--no-trend` (`trend=False` in Python) leaves the columns out, and `run_journal(..., trend=TrendParams(...))` uses other settings. The candles come in the same bulk downloads as the rest, one or two more requests per pair and timeframe.
 
@@ -389,8 +391,8 @@ The defaults favour being right over finding every countertrend trade. They were
 
 | Journal | Countertrend trades found | `Y` that are countertrend |
 |---|---|---|
-| chosen on (212 trades) | 52 of 82 | 90% |
-| checked on (176 trades) | 36 of 68 | 90% |
+| chosen on (212 trades) | 55 of 82 | 89% |
+| checked on (176 trades) | 40 of 68 | 91% |
 
 Without the trend length, the rule finds 62 and 47, right 79% and 84% of the time: the length mostly weeds out ranges. All the trades it marks `Y` wrongly were labelled ranges, none pullbacks.
 
@@ -437,14 +439,14 @@ The defaults favour being right over finding every range trade. They were chosen
 
 | Journal | Range trades found | `Y` that are ranges |
 |---|---|---|
-| chosen on (212 trades) | 30 of 63 | 75% |
-| checked on (176 trades) | 23 of 55 | 72% |
+| chosen on (212 trades) | 30 of 63 | 77% |
+| checked on (176 trades) | 22 of 55 | 73% |
 
-The 95% give-back was chosen on both journals. With the line breaks alone, it found 27 and 22, right 73% of the time on both.
+The 95% give-back was chosen on both journals. With the line breaks alone, it finds 27 and 21, right 75% of the time on both.
 
-Most of the trades it marks `Y` wrongly, 13 of 19, were labelled countertrend trades with a short trend into the level. It never marks `Y` a trade that `pullback_calc` or `countertrend_calc` marks `Y`. With fewer signs it's right less often: without the line breaks, it finds 38 and 29, right 62% of the time on both; without the trend into the level, 31 and 30, right 62% and 57%.
+Most of the trades it marks `Y` wrongly, 11 of 17, were labelled countertrend trades with a short trend into the level. It never marks `Y` a trade that `pullback_calc` or `countertrend_calc` marks `Y`. With fewer signs it's right less often: without the line breaks, it finds 38 and 28, right 63% and 62% of the time; without the trend into the level, 31 and 30, right 62% and 57%.
 
-A divergence isn't one of the signs: one was found at the start of 46 of the 118 range trades. Requiring none finds 17 and 19, right 81% and 68% of the time.
+A divergence isn't one of the signs: one was found at the start of 46 of the 118 range trades. Requiring none finds 17 and 18, right 81% and 69% of the time.
 
 The cell is empty when the trade has no `SR`, and `N` when the trend the trade goes with has no line, unless the price gave back 95% of it. It needs the bounces, breaks, trend and pullback columns: without one of them it's left out, with a warning, and `--no-bounces`, `--no-breaks`, `--no-trend` and `--no-pullback` leave it out too. `--no-range` (`range_setup=False` in Python) leaves it out, and `run_journal(..., range_setup=RangeParams(...))` uses other settings, such as `min_bounces=4`, or `no_divergence=True`, which needs the divergence columns.
 
