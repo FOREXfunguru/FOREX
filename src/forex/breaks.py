@@ -4,9 +4,10 @@ trade.
 A short sells at resistance, so the level breaks when the price closes
 clearly above it; a long buys at support, which breaks when the price closes
 clearly below it. The level's area is the S/R price +- 'sr_pips' pips, and
-a break is clear when at least 'min_candles' closes in a row are beyond the
-far side of the area (above it, for a short). A shorter poke through the
-level, or wicks through it, don't count.
+a break is clear when at least 'min_candles' closes out of 'min_candles' +
+'max_back' in a row are beyond the far side of the area (above it, for a
+short): one close back doesn't end it. A shorter poke through the level, or
+wicks through it, don't count.
 
 The last clear break is the most recent such run of closes; the price came
 back to the trade's side of the level after its last candle. How long ago
@@ -30,10 +31,14 @@ class BreakParams:
     """Settings for find_last_break."""
     # half-width of the level's area, in pips
     sr_pips: float = 10.0
-    # a clear break is at least this many closes in a row beyond the area:
-    # with fewer, 4 daily closes say, the price often comes back to test the
-    # level again, a false break
+    # a clear break is at least this many closes beyond the area ...
+    # (with fewer, 4 daily closes say, the price often comes back to test
+    # the level again, a false break)
     min_candles: int = 5
+    # ... of any 'min_candles' + 'max_back' closes in a row, so this many
+    # closes back on the trade's side don't end the break: 1 makes it 5 of
+    # 6 closes; 0 needs them all in a row
+    max_back: int = 1
     # days before a trade's start that forex-journal looks for a break in:
     # more than OANDA's history, which starts in 2002 to 2004 for most pairs
     lookback_days: int = 10000
@@ -45,6 +50,8 @@ class BreakParams:
             raise ValueError(f"sr_pips can't be negative, got {self.sr_pips}")
         if self.min_candles < 1:
             raise ValueError(f"min_candles must be at least 1, got {self.min_candles}")
+        if self.max_back < 0:
+            raise ValueError(f"max_back can't be negative, got {self.max_back}")
         if self.lookback_days < 1:
             raise ValueError(f"lookback_days must be at least 1, got {self.lookback_days}")
 
@@ -52,7 +59,7 @@ class BreakParams:
 @dataclass
 class Break:
     """A clear break of the level: a run of closes beyond its area."""
-    # the run's first candle
+    # the run's first candle: its first close beyond the area
     first: Candle
     # its last candle: the last close beyond the area
     last: Candle
@@ -72,10 +79,12 @@ def find_last_break(candles: List[Candle], sr: float, type: str, pair: str,
         params: BreakParams; defaults if not given
 
     Returns:
-        The most recent run of at least 'min_candles' closes beyond the far
-        side of the area, or None if there isn't one. A run still going at
-        the last candle counts, and so does one at the first candle, though
-        it may have started earlier.
+        The most recent run of closes beyond the far side of the area, or
+        None if there isn't one. A run has at least 'min_candles' closes
+        beyond the area out of 'min_candles' + 'max_back' in a row, and goes
+        on while no more than 'max_back' closes in a row are back on the
+        trade's side. A run still going at the last candle counts, and so
+        does one at the first candle, though it may have started earlier.
     """
     p = params or BreakParams()
     if type not in ("short", "long"):
@@ -86,16 +95,19 @@ def find_last_break(candles: List[Candle], sr: float, type: str, pair: str,
         """closes beyond the far side of the area"""
         return c.c > sr + width if type == "short" else c.c < sr - width
 
-    last = None     # the last candle of the run being walked back through
-    for i in range(len(candles) - 1, -1, -1):
-        if not beyond(candles[i]):
-            last = None
-            continue
-        if last is None:
-            last = i
-        if last - i + 1 >= p.min_candles:
-            first = i
-            while first > 0 and beyond(candles[first - 1]):
-                first -= 1
-            return Break(candles[first], candles[last])
+    out = [i for i, c in enumerate(candles) if beyond(c)]
+    span = p.min_candles + p.max_back
+    # walk back through the runs: closes beyond the area with no more than
+    # 'max_back' closes in a row between them on the trade's side
+    end = len(out)
+    while end > 0:
+        start = end - 1
+        while start > 0 and out[start] - out[start - 1] - 1 <= p.max_back:
+            start -= 1
+        run = out[start:end]
+        # a clear break: 'min_candles' of them within 'span' candles
+        if any(run[k + p.min_candles - 1] - run[k] < span
+               for k in range(len(run) - p.min_candles + 1)):
+            return Break(candles[run[0]], candles[run[-1]])
+        end = start
     return None

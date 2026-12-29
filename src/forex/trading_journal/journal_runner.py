@@ -1536,7 +1536,7 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
         Both are empty without an SR, or with too few candles.
         and, with 'breaks', BREAK_COLUMNS:
             days_since_break_calc  days from the last clear break of the SR
-                                   to the start: 5 daily closes in a row
+                                   to the start: 5 of 6 daily closes
                                    beyond SR +- 10 pips, above it for a
                                    short, below it for a long; 10000 if
                                    there's none in OANDA's history
