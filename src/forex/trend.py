@@ -11,7 +11,10 @@ started, for a short (a long is the mirror image):
 2. **walk back:** from the start, through the swing lows. A low with a lower
    one after it isn't where the trend started. Nor is a low the price fell
    to after it had reached the level: that is a pullback between tests of
-   the level, and the trend began before the first test. Nor is a retrace:
+   the level, and the trend began before the first test. That's so if the
+   price reached the level since the swing low before it, or if it had come
+   up to the level from a lower low and the pullback gave back no more than
+   'tested_retrace' of that rise. Nor is a retrace:
    a low that gave back no more than 'max_retrace' of the rise from the
    swing low before it, as the trend went on after it;
 3. **the trend's start** is the first low that is none of these: the lowest
@@ -74,6 +77,11 @@ class TrendParams:
     # for a long) from the swing low before it is a retrace in the trend,
     # not its start; 0 makes every pullback a new start
     max_retrace: float = 0.618
+    # a swing low (high) after the price came up (down) to the level from a
+    # lower (higher) low is a pullback between tests of the level, not the
+    # trend's start, if it gave back at most this share of that move; 0
+    # turns the check off
+    tested_retrace: float = 0.382
     # completed candles before a trade's start that forex-journal looks for
     # the trend's start in; find_trend itself uses all the candles it's given
     lookback: int = 3000
@@ -110,6 +118,9 @@ class TrendParams:
         if not 0 <= self.max_retrace < 1:
             raise ValueError(f"max_retrace must be at least 0 and below 1, "
                              f"got {self.max_retrace}")
+        if not 0 <= self.tested_retrace < 1:
+            raise ValueError(f"tested_retrace must be at least 0 and below 1, "
+                             f"got {self.tested_retrace}")
         if self.lookback < 1:
             raise ValueError(f"lookback must be at least 1, got {self.lookback}")
         if self.range_touches < 0:
@@ -184,18 +195,31 @@ def _gave_back(highs: List[float], lows: List[float], prev: int,
 
 
 def _walk_back(highs: List[float], lows: List[float], swing_lows: List[int],
-               max_retrace: float, edge: Optional[float] = None) -> int:
+               max_retrace: float, edge: Optional[float] = None,
+               tested_retrace: float = 0) -> int:
     """Where a rise to the last candle started: walking back through the
     swing lows, the first that the price didn't go under later, that isn't
     a retrace (a low giving back at most 'max_retrace' of the rise from the
     swing low before it) and, with an 'edge', that the price didn't fall to
-    after reaching it, as a pullback between tests of the level. The lowest
-    low if no swing low is any of that."""
+    after reaching it, as a pullback between tests of the level. A low is
+    such a pullback if the price reached the level since the swing low
+    before it, or if it rose to the level from a lower low before and the
+    low gave back at most 'tested_retrace' of that rise. The lowest low if
+    no swing low is any of that."""
     # the lowest low after each candle, to tell whether a low was undercut
     n = len(lows)
     lowest_after = [float("inf")] * (n + 1)
     for i in range(n - 1, -1, -1):
         lowest_after[i] = min(lows[i], lowest_after[i + 1])
+    # with an edge, the lowest low before the last test of the level before
+    # each candle: the rise from it reached the level
+    tested_from = [-1] * (n + 1)
+    if edge is not None and tested_retrace > 0:
+        lowest = -1
+        for j in range(n):
+            tested_from[j + 1] = lowest if highs[j] >= edge else tested_from[j]
+            if lowest < 0 or lows[j] < lows[lowest]:
+                lowest = j
     for k in range(len(swing_lows) - 1, -1, -1):
         i = swing_lows[k]
         if lows[i] > lowest_after[i + 1]:
@@ -203,6 +227,10 @@ def _walk_back(highs: List[float], lows: List[float], swing_lows: List[int],
         before = swing_lows[k - 1] if k > 0 else 0
         if edge is not None and max(highs[before:i + 1]) >= edge:
             continue            # a pullback between tests of the level
+        low = tested_from[i]
+        if low >= 0 and lows[low] < lows[i]:
+            if _gave_back(highs, lows, low, i) <= tested_retrace:
+                continue        # the same, after a rise from a lower low
         if k > 0 and _gave_back(highs, lows, before, i) <= max_retrace:
             continue            # a retrace in the trend
         return i
@@ -317,7 +345,8 @@ def find_trend(candles: List[Candle], sr: float, type: str,
     found = swings(highs, lows, p.swing_atr * atr)
     swing_lows = [i for i, kind in found if kind == -1]
     n = len(window)
-    start = _walk_back(highs, lows, swing_lows, p.max_retrace, edge)
+    start = _walk_back(highs, lows, swing_lows, p.max_retrace, edge,
+                       p.tested_retrace)
     # a range at the start, before the first test of the level
     first_test = next((i for i in range(start, n) if highs[i] >= edge), n - 1)
     start = _left_range(highs, lows, closes, start, first_test, atr, p)

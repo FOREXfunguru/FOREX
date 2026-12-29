@@ -427,11 +427,14 @@ def test_results_written(sample_csv, tmp_path, suffix):
     # dip of 21 September a retrace; CAD_JPY from the low of the yen
     # carry-trade unwind in March 2007; NZD_USD's short rally after the 2008
     # crash took 3 days, and it broke its SR 17 days before
-    assert written[runner.TREND_COLUMNS[0]].tolist() == [90, 38, 3, 38]
+    # CAD_JPY rose from the April 2005 low to its SR in August 2006, tested
+    # it until October and fell back to 97.505 in March 2007, a third of the
+    # rise: a pullback between tests, not the trend's start
+    assert written[runner.TREND_COLUMNS[0]].tolist() == [90, 38, 3, 460]
     assert pd.to_datetime(written[runner.TREND_COLUMNS[1]]).dt.strftime(
         "%Y-%m-%d %H:%M").tolist() == ["2018-08-08 21:00", "2018-10-10 21:00",
-                                       "2008-10-26 21:00", "2007-03-05 22:00"]
-    assert written[runner.TREND_COLUMNS[2]].tolist() == [1, 1, 1, 1]
+                                       "2008-10-26 21:00", "2005-04-28 21:00"]
+    assert written[runner.TREND_COLUMNS[2]].tolist() == [1, 1, 1, 2]
     # GBP_AUD has a divergence, a long-held level and a long trend;
     # EUR_AUD's trend is 38 candles, short of 50, NZD_USD broke its SR 17
     # days before, and CAD_JPY has no divergence

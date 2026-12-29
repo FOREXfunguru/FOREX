@@ -62,6 +62,32 @@ def test_pullbacks_between_tests_of_the_level_are_skipped():
     assert t.retests == 3
 
 
+def test_a_pullback_after_a_test_from_a_lower_low_is_skipped():
+    # after the first test, down to 1.0800, up to 1.0960 short of the level,
+    # down to 1.0850 and up to the level again. The 1.0850 low gave back 120
+    # of the 170 pips since 1.0800, but the price had already come up to the
+    # level from the lower 1.0500 low, and it gave back only 30% of that
+    # rise: both lows are pullbacks between tests
+    closes = walk(1.0800, 1.0500, 1.0995, 1.0800, 1.0960, 1.0850, 1.0995)
+    t = short(closes)
+    assert t.start.time == T0 + H8 * LOW
+    assert t.length == TEST - LOW + 1
+    assert t.retests == 2
+    # with the check off, the fall to 1.0850 starts the trend again
+    assert short(closes, tested_retrace=0).start.c == 1.0850
+    # and so it does with the first rise short of the level
+    closes = walk(1.0800, 1.0500, 1.0950, 1.0800, 1.0960, 1.0850, 1.0995)
+    assert short(closes).start.c == 1.0850
+
+
+def test_a_deep_pullback_after_a_test_starts_the_trend_again():
+    # after the first test, down to 1.0600, up to 1.0960, down to 1.0700: it
+    # gave back 60% of the rise from 1.0500 to the level
+    closes = walk(1.0800, 1.0500, 1.0995, 1.0600, 1.0960, 1.0700, 1.0995)
+    assert short(closes).start.c == 1.0700
+    assert short(closes, tested_retrace=0.62).start.time == T0 + H8 * LOW
+
+
 def test_a_retrace_is_part_of_the_trend():
     # 60 pips back on the way up from 1.0500, short of the level: a swing
     # low at 1.0740 that gave back 70 of the 310 pips of the rise
@@ -220,7 +246,8 @@ def test_invalid_type():
                                     {"range_touches": -1}, {"range_swing_atr": 0},
                                     {"range_atr": -1}, {"range_break_atr": -1},
                                     {"range_candles": -1}, {"channel_touches": -1},
-                                    {"channel_atr": -1}])
+                                    {"channel_atr": -1}, {"tested_retrace": -0.1},
+                                    {"tested_retrace": 1}])
 def test_bad_settings(kwargs):
     with pytest.raises(ValueError):
         TrendParams(**kwargs)
