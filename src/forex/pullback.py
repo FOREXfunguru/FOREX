@@ -12,7 +12,10 @@ the mirror image):
    lowest point the price rose from without going under it again, retraces
    skipped. If the price went sideways in a range there first, the trend
    starts where it left the range;
-2. **its top:** the highest high since the start;
+2. **its top:** the highest high after the start's candle. The start's own
+   high doesn't count: a candle's prices don't tell whether its high came
+   before or after its low. When the price spiked down to the start in one
+   candle, its high came first, and the rise hadn't begun;
 3. **the retracement:** the share of the rise, from the start's low to the
    top's high, that the price gives back down to the SR;
 4. **the trend line:** through the bottoms of the candle bodies, the lower
@@ -121,6 +124,13 @@ def _hull(body: List[float], start: int, end: int) -> List[int]:
     return hull
 
 
+def _top(highs: List[float], start: int) -> int:
+    """The highest high after the candle at 'start', whose own high may have
+    come before its low. The start itself if it's the last."""
+    after = range(min(start + 1, len(highs) - 1), len(highs))
+    return max(after, key=lambda i: highs[i])
+
+
 def find_pullback(candles: List[Candle], sr: float, type: str,
                   params: Optional[PullbackParams] = None,
                   trend: Optional[TrendParams] = None) -> Optional[Pullback]:
@@ -158,10 +168,10 @@ def find_pullback(candles: List[Candle], sr: float, type: str,
     found = swings(highs, lows, t.swing_atr * atr)
     start = _walk_back(highs, lows, [i for i, kind in found if kind == -1],
                        t.max_retrace)
-    top = max(range(start, n), key=lambda i: highs[i])
+    top = _top(highs, start)
     # a range at the start, before the top
     start = _left_range(highs, lows, closes, start, top, atr, t)
-    top = max(range(start, n), key=lambda i: highs[i])
+    top = _top(highs, start)
     move = highs[top] - lows[start]
     retracement = (highs[top] - level) / move if move > 0 else None
 

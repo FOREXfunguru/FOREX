@@ -403,7 +403,7 @@ The cell is empty when the trade has no `SR`, or when neither divergence was `Y`
 A pullback trade goes with the trend: a long buys at support after a rise pulled back to it, a short sells at resistance after a fall bounced up to it. The pullback columns measure that trend and its line, for a long (a short is the mirror image):
 
 1. **the trend:** its start is found as for [the trend into the level](#the-trend-into-the-level), walking back through the swing lows of 4 ATRs, retraces skipped, and moved to where the price left a range at its start, if there was one. The rule on tests of the level doesn't apply, and the walk can go back past the level's last break. `pullback_trend_length_calc` runs from that start to the trade's start;
-2. **its top:** the highest high since the start;
+2. **its top:** the highest high after the start's candle. The start's own high doesn't count: a candle's prices don't tell whether its high came before or after its low. When the price spiked down to the start in one candle, as after news, its high came first, and the rise hadn't begun;
 3. **the retracement:** `retracement_calc` is the share of the rise, from the start's low to the top's high, that the price gives back down to the `SR`;
 4. **the trend line:** it goes through the bottoms of the candle bodies, the lower of their open and close. Stretched under the bodies from the start to the top like a rubber band, a line rests on a few of them and runs straight in between: no body is below any of its pieces. The trend line is the longest rising piece, the line the price kept to the longest. `trend_line_calc` gives the two bodies it goes through, and `trend_line_price_calc` where it is at the trade's start. `forex-pine` draws it on TradingView for the trades `pullback_calc` marks `Y` (see [Pullback trend lines](tradingview.md#pullback-trend-lines));
 5. **its breaks:** `trend_line_breaks_calc` counts the closes more than **a quarter of an ATR** below the line after the top. They're candles, not breaks: a break that lasts 6 candles counts 6;
@@ -439,14 +439,14 @@ The defaults favour being right over finding every range trade. They were chosen
 
 | Journal | Range trades found | `Y` that are ranges |
 |---|---|---|
-| chosen on (212 trades) | 30 of 63 | 77% |
+| chosen on (212 trades) | 30 of 63 | 75% |
 | checked on (176 trades) | 22 of 55 | 73% |
 
-The 95% give-back was chosen on both journals. With the line breaks alone, it finds 27 and 21, right 75% of the time on both.
+The 95% give-back was chosen on both journals. With the line breaks alone, it finds 27 and 21, right 73% and 75% of the time.
 
-Most of the trades it marks `Y` wrongly, 11 of 17, were labelled countertrend trades with a short trend into the level. It never marks `Y` a trade that `pullback_calc` or `countertrend_calc` marks `Y`. With fewer signs it's right less often: without the line breaks, it finds 38 and 28, right 63% and 62% of the time; without the trend into the level, 31 and 30, right 62% and 57%.
+Most of the trades it marks `Y` wrongly, 11 of 18, were labelled countertrend trades with a short trend into the level. It never marks `Y` a trade that `pullback_calc` or `countertrend_calc` marks `Y`. With fewer signs it's right less often: without the line breaks, it finds 38 and 28, right 63% and 62% of the time; without the trend into the level, 31 and 30, right 60% and 57%.
 
-A divergence isn't one of the signs: one was found at the start of 46 of the 118 range trades. Requiring none finds 17 and 18, right 81% and 69% of the time.
+A divergence isn't one of the signs: one was found at the start of 46 of the 118 range trades. Requiring none finds 17 and 18, right 77% and 69% of the time.
 
 The cell is empty when the trade has no `SR`, and `N` when the trend the trade goes with has no line, unless the price gave back 95% of it. It needs the bounces, breaks, trend and pullback columns: without one of them it's left out, with a warning, and `--no-bounces`, `--no-breaks`, `--no-trend` and `--no-pullback` leave it out too. `--no-range` (`range_setup=False` in Python) leaves it out, and `run_journal(..., range_setup=RangeParams(...))` uses other settings, such as `min_bounces=4`, or `no_divergence=True`, which needs the divergence columns.
 
