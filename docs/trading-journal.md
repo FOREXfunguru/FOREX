@@ -356,9 +356,9 @@ For the short of 11 October 2018, after GBP/AUD's rally, the SMMA was 780 pips b
 
 The level is reached when the price gets within **a quarter of an ATR** of `SR`. On the H8 trades of two journals, that's a median of 9 pips, from 1.6 for ZAR/JPY and 4 for USD/THB to over 20 for GBP/JPY and CHF/JPY: a width in pips would be too wide on some pairs and too narrow on others. The walk never goes back past the [last clear break of the level](#days-since-the-level-broke): the price can't have started rising to a resistance while it was above it. When the price was beyond the level until the trade, `trend_length_calc` is 0. Without a break, it goes back up to 3000 candles.
 
-Hand-picked trend starts vary a lot, so the length doesn't often match one measured by hand: on 150 countertrend trades, 45 agree to within 5 candles or 10%, against 34 if every pullback of 4 ATRs started the trend again. Swings of 5 ATRs would make 47 agree, but would make `countertrend_calc` less accurate. Without the channel check, the range rule would make 43 agree, against 44 without the rule, and with the check the start is where it was picked by hand on the trades where the price ranged first. The length does separate the setups: the median is 74 candles for countertrend trades, 10 for pullbacks and 25 for ranges. `retests_calc` matches 70 of 150 hand counts.
+Hand-picked trend starts vary a lot, so the length doesn't often match one measured by hand: on 150 countertrend trades, 46 agree to within 5 candles or 10%, against 35 if every pullback of 4 ATRs started the trend again. Swings of 5 ATRs would make 48 agree, but would make `countertrend_calc` less accurate. Without the channel check, the range rule would make 44 agree, against 45 without the rule, and with the check the start is where it was picked by hand on the trades where the price ranged first. The length does separate the setups: the median is 71 candles for countertrend trades, 10 for pullbacks and 25 for ranges. `retests_calc` matches 70 of 150 hand counts.
 
-The 38.2% for a pullback after a rise from a lower low was chosen on both journals. Without that check, 47 lengths agree, but on the 28 trades whose length it changes and that have a hand length, it moves 20 closer to the hand length and 8 further away. It also finds 7 more countertrend trades at the same accuracy. With no limit on the give-back, it moves as many away as closer, some by over a thousand candles, when the price fell back far below the level for months after an old test.
+The 38.2% for a pullback after a rise from a lower low was chosen on both journals. Without that check, 47 lengths agree, but on the 27 trades whose length it changes and that have a hand length, it moves 20 closer to the hand length and 7 further away. It also finds 7 more countertrend trades at the same accuracy. With no limit on the give-back, it moves as many away as closer, some by over a thousand candles, when the price fell back far below the level for months after an old test.
 
 `--no-trend` (`trend=False` in Python) leaves the columns out, and `run_journal(..., trend=TrendParams(...))` uses other settings. The candles come in the same bulk downloads as the rest, one or two more requests per pair and timeframe.
 
@@ -391,10 +391,10 @@ The defaults favour being right over finding every countertrend trade. They were
 
 | Journal | Countertrend trades found | `Y` that are countertrend |
 |---|---|---|
-| chosen on (212 trades) | 55 of 82 | 89% |
+| chosen on (212 trades) | 54 of 82 | 89% |
 | checked on (176 trades) | 40 of 68 | 91% |
 
-Without the trend length, the rule finds 62 and 47, right 79% and 84% of the time: the length mostly weeds out ranges. All the trades it marks `Y` wrongly were labelled ranges, none pullbacks.
+Without the trend length, the rule finds 61 and 47, right 79% and 84% of the time: the length mostly weeds out ranges. All the trades it marks `Y` wrongly were labelled ranges, none pullbacks.
 
 The cell is empty when the trade has no `SR`, or when neither divergence was `Y` and one couldn't be told. It needs the breaks, trend and divergence columns: without one of them it's left out, with a warning. `--no-countertrend` (`countertrend=False` in Python) leaves it out, and `run_journal(..., countertrend=CountertrendParams(...))` uses other settings, such as `min_days=300` to be right more often and find fewer, or `divergence=False`.
 
@@ -439,12 +439,12 @@ The defaults favour being right over finding every range trade. They were chosen
 
 | Journal | Range trades found | `Y` that are ranges |
 |---|---|---|
-| chosen on (212 trades) | 30 of 63 | 77% |
+| chosen on (212 trades) | 31 of 63 | 78% |
 | checked on (176 trades) | 22 of 55 | 73% |
 
-The 95% give-back was chosen on both journals. With the line breaks alone, it finds 27 and 21, right 75% of the time on both.
+The 95% give-back was chosen on both journals. With the line breaks alone, it finds 28 and 21, right 76% and 75% of the time.
 
-Most of the trades it marks `Y` wrongly, 11 of 17, were labelled countertrend trades with a short trend into the level. It never marks `Y` a trade that `pullback_calc` or `countertrend_calc` marks `Y`. With fewer signs it's right less often: without the line breaks, it finds 38 and 28, right 63% and 62% of the time; without the trend into the level, 31 and 30, right 62% and 57%.
+Most of the trades it marks `Y` wrongly, 11 of 17, were labelled countertrend trades with a short trend into the level. It never marks `Y` a trade that `pullback_calc` or `countertrend_calc` marks `Y`. With fewer signs it's right less often: without the line breaks, it finds 39 and 28, right 64% and 62% of the time; without the trend into the level, 32 and 30, right 63% and 57%.
 
 A divergence isn't one of the signs: one was found at the start of 46 of the 118 range trades. Requiring none finds 17 and 18, right 81% and 69% of the time.
 
