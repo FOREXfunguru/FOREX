@@ -108,6 +108,32 @@ def test_no_rising_line():
     assert is_pullback(p.retracement, None, "N", "N") is False
 
 
+def test_the_top_is_after_the_start_candle():
+    # down to 0.6700, then a candle from 0.6690 to 0.6990, which closes at
+    # 0.6980: the rise starts at its low, but which of its low and high came
+    # first can't be told, so the top is looked for from the next candle.
+    # The price climbs on from 0.6900 to 0.6960, then pulls back to 0.6940
+    spike = Candle(time=(T0 + H8 * START).isoformat(), o=0.6700, h=0.6990,
+                   l=0.6690, c=0.6980)
+    before = candles(walk(0.7000, 0.6700))[:START]
+    after = candles(walk(0.6900, 0.6960, 0.6940))
+    for i, c in enumerate(after):
+        c.time = T0 + H8 * (START + 1 + i)
+    p = find_pullback(before + [spike] + after, 0.6945, "long")
+    assert p.start.time == T0 + H8 * START and p.start.l == 0.6690
+    # the top is 0.6965, six candles after the spike, not the spike's 0.6990
+    assert p.top.time == T0 + H8 * (START + 7) and p.top.h == pytest.approx(0.6965)
+    assert p.retracement == pytest.approx(20 / 275)
+    assert p.line is not None
+    # a short, with a candle down from 0.7310 to 0.7010: the mirror image
+    mirrored = [Candle(time=c.time.isoformat(), o=round(1.4 - c.o, 5),
+                       h=round(1.4 - c.l, 5), l=round(1.4 - c.h, 5),
+                       c=round(1.4 - c.c, 5)) for c in before + [spike] + after]
+    p = find_pullback(mirrored, round(1.4 - 0.6945, 5), "short")
+    assert p.top.time == T0 + H8 * (START + 7) and p.top.l == pytest.approx(0.7035)
+    assert p.retracement == pytest.approx(20 / 275)
+
+
 def test_the_trend_settings():
     # with swings of 2 ATRs, the 30-pip dips (with the wicks) are swing lows
     # that gave back too little to start the trend again: the same start
