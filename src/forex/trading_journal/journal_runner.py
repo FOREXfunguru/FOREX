@@ -1418,7 +1418,7 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                  entry must be reached (default 4)
         max_candles: candles after entry to wait for the SL or TP before
                      giving up with exit_reason "timeout". Defaults to
-                     trade_management_params.numperiods (30).
+                     trade_management_params.numperiods (50).
         sheet_name: worksheet to read from an .xlsx journal
         fetcher: a CandleFetcher to reuse, for example across journals
         only: run only the trades with this strategy label in the journal

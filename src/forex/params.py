@@ -99,8 +99,8 @@ class trade_params:
     # considered to check if it hits the entry,SL or TP
     hr_pips: int = 1
     # number of candles from start of trade to run the trade and assess the
-    # outcome
-    numperiods: int = 30
+    # outcome; the default of forex-journal's --max-candles
+    numperiods: int = 50
     # number of candles from start of trade to create a time interval that will
     # be assessed.
     interval: int = 1500
