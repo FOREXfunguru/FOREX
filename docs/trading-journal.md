@@ -134,7 +134,7 @@ The results file is your journal, with `id` and `pair` as its first two columns,
 |---|---|
 | `entered` | whether the entry price was reached within `--expires` candles (4), counting from the one containing `start` |
 | `entry_time` | the minute the entry was reached, in the journal's time zone (the candle's open time if OANDA has no complete minute data for it) |
-| `exit_reason` | `TP`, `SL`, `timeout` (neither hit within `--max-candles`, 30), `open` (still running), `not_entered`, or `pending` (started too recently to tell) |
+| `exit_reason` | `TP`, `SL`, `timeout` (neither hit within `--max-candles`, 50), `open` (still running), `not_entered`, or `pending` (started too recently to tell) |
 | `exit_price` | the TP or SL price, or the last close on `timeout` |
 | `exit_time` | open time of the candle where the trade ended (the minute, if it ended in its entry candle), in the journal's time zone |
 | `pips` | profit, or loss if negative |
@@ -460,9 +460,9 @@ The cell is empty when the trade has no `SR`, and `N` when the trend the trade g
 
 `reversed_calc` is then how far the reversal swing went past the trade's swing, in pips, and `reversed_time_calc` when. Otherwise `reversed_calc` is `False`. The swings are wicks, on mid prices; with `--prices bidask`, the TP is checked on the price it fills on. A swing that turned before reaching the trade's swing gives negative pips.
 
-Only trades whose replay ended at the SL get a value. One that hits its SL after `--max-candles` (30) is a `timeout`; a larger `--max-candles` includes it. With a strategy that moves the SL, the SL hit is where the moved SL was hit. The cells are empty while it can't be told yet: the SL was hit less than 60 candles ago, and the TP hasn't been hit. A trade with an `RR` and no `TP` gets its TP from the RR.
+Only trades whose replay ended at the SL get a value. One that hits its SL after `--max-candles` (50) is a `timeout`; a larger `--max-candles` includes it. With a strategy that moves the SL, the SL hit is where the moved SL was hit. The cells are empty while it can't be told yet: the SL was hit less than 60 candles ago, and the TP hasn't been hit. A trade with an `RR` and no `TP` gets its TP from the RR.
 
-`--no-reversal` (`reversal=False` in Python) leaves the columns out, and `run_journal(..., reversal=ReversalParams(...))` uses other settings. The defaults agree with 113 of 137 losing trades marked by hand as reversed or not. The candles after the SL come in one more download per pair, for the trades that hit their SL.
+`--no-reversal` (`reversal=False` in Python) leaves the columns out, and `run_journal(..., reversal=ReversalParams(...))` uses other settings. The defaults agree with 113 of 137 losing trades marked by hand as reversed or not, measured when `--max-candles` was 30. The candles after the SL come in one more download per pair, for the trades that hit their SL.
 
 In Python, `find_reversal` in `forex.reversal` takes the candles and the time of the SL hit:
 
@@ -690,7 +690,7 @@ What each step does:
 
 - **`initialise(expires=2)`** checks whether the price reaches the entry within `expires` candles of `start`. If it doesn't, `entered` is `False` and the trade stops there.
 - **`run()`** steps through the candles after entry. On each one it applies the trade-management strategy and checks whether the SL or TP was hit.
-- **When nothing is hit** within `trade_management_params.numperiods` candles (30), `outcome` is `"n.a."`.
+- **When nothing is hit** within `trade_management_params.numperiods` candles (50), `outcome` is `"n.a."`.
 - **When the trade reaches today's date** before finishing, `outcome` is `"future"`.
 
 ### Outcome and pips

@@ -63,7 +63,7 @@ Some consequences of working this way:
 | Name | Default | Used for |
 |---|---|---|
 | `hr_pips` | `1` | half-width in pips of the entry, SL and TP areas |
-| `numperiods` | `30` | candles to wait for the SL or TP before giving up with outcome `"n.a."` |
+| `numperiods` | `50` | candles to wait for the SL or TP before giving up with outcome `"n.a."`; the default of `forex-journal --max-candles` |
 | `interval` | `1500` | maximum number of candles a trade is checked over |
 | `granularity` | `"H2"` | candle size used to find more exact entry and exit times |
 | `trade_period` | `5000` | candles of history fetched when a trade is created with `init_clist=True` |
