@@ -84,8 +84,10 @@ class pivots_params:
 class clist_params:
     #  Number of candles used for calculating the RSI
     rsi_period: int = 14
-    # SR detection
-    i_pips: int = 30
+    # SR detection: calc_SR tries price levels 2*i_pips apart. Keep it at
+    # most pivots_params.hr_pips, the half-width of the area each level
+    # counts pivots in, or the pivots between two areas aren't counted
+    i_pips: int = 25
     # Minimum number of candles from start to be required
     min: int = 5
     # Number of times * increment_price to be used by calc_diff

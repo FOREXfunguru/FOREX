@@ -1,6 +1,7 @@
 from forex.params import tradebot_params, clist_params, pivots_params
 from forex.harea import HArea, HAreaList
-from forex.utils import add_pips2price, substract_pips2price, calculate_pips
+from forex.utils import (add_pips2price, substract_pips2price, calculate_pips,
+                         pip_size)
 
 import logging
 import pandas as pd
@@ -33,15 +34,25 @@ def calc_SR(pvLO, outfile: str = None) -> HAreaList:
 
     prices, bounces, score_per_bounce, tot_score = ([] for i in range(4))
 
-    # the increment of price in number of pips is double the hr_extension
-    prev_p = None
+    # the price levels are 2*i_pips apart, and each counts the pivots within
+    # hr_pips of it: with i_pips greater than hr_pips, pivots between the
+    # areas of two levels are never counted
+    if clist_params.i_pips > pivots_params.hr_pips:
+        cl_logger.warning(f"clist_params.i_pips ({clist_params.i_pips}) is "
+                          "greater than pivots_params.hr_pips "
+                          f"({pivots_params.hr_pips}): the pivots between "
+                          "the areas of two price levels aren't counted")
+    step = 2 * clist_params.i_pips
+    increment_price = round(step * pip_size(pvLO.clist.instrument), 5)
 
     p = float(ll)
 
     while p <= float(ul):
         cl_logger.debug("Processing S/R at {0}".format(round(p, 4)))
-        # get a PivotList for this particular S/R
-        newPL = pvLO.inarea_pivots(price=p)
+        # get a PivotList for this particular S/R. The last pivot is only
+        # counted where it is: counting it at every level, as part of the
+        # setup, would add the same bounce to all of them
+        newPL = pvLO.inarea_pivots(price=p, last_pivot=False)
         if len(newPL.pivots) == 0:
             mean_pivot = 0
         else:
@@ -53,13 +64,7 @@ def calc_SR(pvLO, outfile: str = None) -> HAreaList:
         score_per_bounce.append(mean_pivot)
         # increment price to following price. Because the increment is made
         # in pips it does not suffer of the JPY pairs issue
-        p = add_pips2price(pvLO.clist.instrument, p,
-                           2*clist_params.i_pips)
-        if prev_p is None:
-            prev_p = p
-        else:
-            increment_price = round(p - prev_p, 5)
-            prev_p = p
+        p = add_pips2price(pvLO.clist.instrument, p, step)
 
     data = {'price': prices,
             'bounces': bounces,
@@ -77,8 +82,8 @@ def calc_SR(pvLO, outfile: str = None) -> HAreaList:
     bounce_th = dfgt1.bounces.quantile(tradebot_params.th)
     score_th = dfgt2.tot_score.quantile(tradebot_params.th)
 
-    print(f"Selected number of pivot threshold: {round(bounce_th, 3)}")
-    print(f"Selected tot score threshold: {round(score_th, 1)}")
+    cl_logger.info(f"Selected number of pivot threshold: {round(bounce_th, 3)}")
+    cl_logger.info(f"Selected tot score threshold: {round(score_th, 1)}")
 
     # selecting records over threshold
     dfsel = df.loc[(df['bounces'] > bounce_th) | (df['tot_score'] > score_th)]
@@ -159,33 +164,17 @@ def calc_diff(df_loc, increment_price: float):
             diff = round(float(row['price']) - prev_price, 4)
             if diff < clist_params.times * increment_price:
                 tog_seen = True
-                if row['bounces'] <= prev_row['bounces'] and \
-                        row['tot_score'] < prev_row['tot_score']:
-                    # remove current row
-                    df_loc = df_loc.drop(index)
-                elif row['bounces'] >= prev_row['bounces'] and \
-                        row['tot_score'] > prev_row['tot_score'] or \
-                        row['tot_score'] == prev_row['tot_score']:
+                # keep the level with the higher total score; on a tie, the
+                # one with more bounces; on a tie of both, the lower one
+                if (row['tot_score'], row['bounces']) > \
+                        (prev_row['tot_score'], prev_row['bounces']):
                     # remove previous row
                     df_loc = df_loc.drop(prev_ix)
                     prev_price = float(row['price'])
                     prev_row = row
                     prev_ix = index
-                elif row['bounces'] <= prev_row['bounces'] and \
-                        row['tot_score'] > prev_row['tot_score']:
-                    # remove previous row as scores in current takes precedence
-                    df_loc = df_loc.drop(prev_ix)
-                    prev_price = float(row['price'])
-                    prev_row = row
-                    prev_ix = index
-                elif row['bounces'] >= prev_row['bounces'] and \
-                        row['tot_score'] < prev_row['tot_score']:
-                    # remove current row as scores in current takes precedence
-                    df_loc = df_loc.drop(index)
-                elif row['bounces'] == prev_row['bounces'] and \
-                        row['tot_score'] == prev_row['tot_score']:
-                    # exactly same quality for row and prev_row
-                    # remove current arbitrarily
+                else:
+                    # remove current row
                     df_loc = df_loc.drop(index)
             else:
                 prev_price = float(row['price'])

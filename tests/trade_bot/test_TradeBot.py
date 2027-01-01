@@ -62,11 +62,11 @@ def test_scan(tb_object, tmp_path):
     assert os.path.isfile(outfile)
 
 
-def test_scan1(tmp_path):
+def test_scan1(monkeypatch, tmp_path):
     """
     Test the scan() function with a certain TradeBot interval
     """
-    pivots_params.th_bounces = 0.05
+    monkeypatch.setattr(pivots_params, "th_bounces", 0.02)
     tb = TradeBot(
         pair='AUD_USD',
         timeframe='D',
@@ -76,12 +76,12 @@ def test_scan1(tmp_path):
     assert os.path.isfile(outfile)
 
 
-def test_scan_withsrlist(tmp_path):
+def test_scan_withsrlist(monkeypatch, tmp_path):
     """
     Test the scan() function with the SR list passed
     in a .yaml file
     """
-    pivots_params.th_bounces = 0.05
+    monkeypatch.setattr(pivots_params, "th_bounces", 0.05)
     tb = TradeBot(
         pair='AUD_USD',
         timeframe='D',
@@ -93,11 +93,11 @@ def test_scan_withsrlist(tmp_path):
     assert os.path.isfile(outfile)
 
 
-def test_scan_withclist(clO_pickled, tmp_path):
+def test_scan_withclist(monkeypatch, clO_pickled, tmp_path):
     """
     Test the scan() method using a pickled CandleList
     """
-    pivots_params.th_bounces = 0.05
+    monkeypatch.setattr(pivots_params, "th_bounces", 0.02)
     tb = TradeBot(
         pair='AUD_USD',
         timeframe='D',
@@ -141,13 +141,13 @@ def test_prepare_trades(clO_pickled, scan_pickled):
     assert len(tl) == 5 or len(tl) == 4
 
 
-def test_prepare_trades_nextSR(clO_pickled,
+def test_prepare_trades_nextSR(monkeypatch, clO_pickled,
                                scan_pickled):
     """
     Test tradebot using a pickled CandleList and
       tradebot_params.adj_SL = 'nextSR'
     """
-    tradebot_params.adj_SL = 'nextSR'
+    monkeypatch.setattr(tradebot_params, "adj_SL", "nextSR")
 
     tb = TradeBot(
         pair='AUD_USD',
@@ -159,13 +159,13 @@ def test_prepare_trades_nextSR(clO_pickled,
     assert len(tl) == 5 or len(tl) == 4
 
 
-def test_prepare_trades_pips(clO_pickled,
+def test_prepare_trades_pips(monkeypatch, clO_pickled,
                              scan_pickled):
     """
     Test tradebot using a pickled CandleList and
       tradebot_params.adj_SL = 'pips'
     """
-    tradebot_params.adj_SL = "pips"
+    monkeypatch.setattr(tradebot_params, "adj_SL", "pips")
 
     tb = TradeBot(
         pair="AUD_USD",
