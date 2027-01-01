@@ -109,7 +109,7 @@ The overbought and oversold levels, 70 and 30, are fixed: `OVERBOUGHT` and `OVER
 
 ## `CongestionParams`: congestion after the IC
 
-The settings of `congestion_after` (see [Congestion after the IC](trading-journal.md#congestion-after-the-ic)), in `forex/congestion.py`. Like `DivergenceParams`, you pass an instance: `run_journal("trades.csv", cong=CongestionParams(step_pips=5))`.
+The settings of `congestion_after` (see [Congestion after the IC](trading-journal.md#congestion-after-the-ic)), in `forex/congestion.py`, for both `cong_start_calc` and `cong_after_start_calc`. Like `DivergenceParams`, you pass an instance: `run_journal("trades.csv", cong=CongestionParams(step_pips=5))`.
 
 | Name | Default | Used for |
 |---|---|---|

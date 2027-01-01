@@ -144,6 +144,7 @@ The results file is your journal, with `id` and `pair` as its first two columns,
 | `bounces_calc` | number of [bounces off the trade's `SR`](#bounces-off-the-sr-level) in the 1000 candles before `start`: resistance bounces for a short, support bounces for a long |
 | `bounces_times_calc` | their turning points, in the journal's time zone, separated by `; ` |
 | `cong_start_calc` | number of candles in the [congestion window](#congestion-after-the-ic) right after the IC, where the trade's side isn't in control; 0 if fewer than 3 |
+| `cong_after_start_calc` | the same, counted from the candle after the one containing `start` instead of the IC |
 | `days_since_break_calc` | days since the [last clear break of the trade's `SR`](#days-since-the-level-broke): 5 daily closes in a row beyond it, above it for a short, below it for a long; 10000 if there's none in OANDA's history |
 | `break_time_calc` | open time of the break's last daily candle, in the journal's time zone |
 | `smma_distance_calc` | how far the [SMMA 200](#smma-at-the-start) of the closes is from the close of the last candle completed before `start`, on the trade's timeframe, in pips: positive on the TP side (above the price for a long, below it for a short), negative on the SL side |
@@ -215,6 +216,13 @@ A **congestion window** is a stretch of candles where the trade's side isn't in 
 
 `cong_start_calc` counts the candles that move sideways or against the trade, starting with the candle right after the trade's [IC](#indecision-candle-ic). The window ends when the trade's side **breaks out**: a candle where sellers (for a short) or buyers (for a long) are in control, and that closes more than 5 pips outside the range of the **bodies** of the IC and the window so far: below their lowest open or close for a short, above their highest for a long. Wicks don't count, so the range doesn't creep up (or down) along with a slow trend. A candle of the trade's side that closes inside the range, or less than 5 pips outside it, is a dip within the congestion, and counts as part of it. If the trade hits its SL or TP first, the window stops with the candle where it did: the trade is over. Windows of fewer than 3 candles don't count, and give 0. The cell is empty when the trade has no IC, or when the window is still running at the latest candle. It needs no extra downloads: the candles after the IC are those the trade is replayed on.
 
+`cong_after_start_calc` counts the same way, but with the candle containing `start` in place of the IC: its window begins with the candle after it, and the range starts from that candle's body. So it doesn't depend on which candle is the IC, and it's only empty while the window is still running. The two can differ a lot:
+
+- **`cong_start_calc` is 0 and `cong_after_start_calc` isn't** when the trade's side broke out soon after the IC, and the price came back to the level and went sideways before the trade;
+- **`cong_start_calc` is the larger** when the congestion began at the IC and the trade's side broke out soon after the start.
+
+Both windows can run on past `start`, so they partly describe what happened after the entry.
+
 In Python, `in_control` and `congestion_after` in `forex.congestion` do the same on any candles:
 
 ```python
@@ -235,7 +243,7 @@ print(congestion_after(candles, candles[0], "EUR_GBP", "short"))
 For a short, counting from the candle of 11 November 2026 at 14:00 UTC, the next 5 candles stay within 15 pips of each other without sellers in control (in the 2nd, buyers are, against the short), until sellers break out on the 13th at 14:00.
 
 - **The step and the breakout** are in pips, so they mean more on a quiet pair than on a volatile one: 3 pips is a quarter of an average H8 candle on EUR/GBP, but a small fraction of one on GBP/JPY.
-- **`--no-cong`** (`cong=False` in Python) leaves the column out, and `run_journal(..., cong=CongestionParams(...))` uses other settings. The IC is found with the same settings as `ic_calc`.
+- **`--no-cong`** (`cong=False` in Python) leaves both columns out, and `run_journal(..., cong=CongestionParams(...))` uses other settings for both. The IC is found with the same settings as `ic_calc`.
 
 ### Bounces off the S/R level
 
