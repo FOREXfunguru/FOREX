@@ -376,7 +376,7 @@ def test_results_written(sample_csv, tmp_path, suffix):
     written = read(output, dtype={runner.REVERSAL_COLUMNS[0]: object})
     expected = (runner.RESULT_COLUMNS
                 + runner.DIVERGENCE_COLUMNS
-                + [runner.IC_COLUMN, runner.CONG_COLUMN]
+                + [runner.IC_COLUMN, runner.CONG_COLUMN, runner.CONG_AFTER_START_COLUMN]
                 + runner.BOUNCES_COLUMNS
                 + runner.BREAK_COLUMNS
                 + [runner.SMMA_COLUMN]
@@ -399,6 +399,8 @@ def test_results_written(sample_csv, tmp_path, suffix):
     # ICs; the CAD_JPY short goes sideways or up for 13 candles, but hits its
     # SL in the 2nd, which ends the window
     assert written[runner.CONG_COLUMN].tolist() == [0, 0, 0, 0]
+    # after the start's candle, no window reaches 3 candles either
+    assert written[runner.CONG_AFTER_START_COLUMN].tolist() == [0, 0, 0, 0]
     # bounces off each SR in the 1000 candles before the start, and when;
     # NZD_USD crashed through its SR from above in October 2008, which is
     # no bounce
@@ -1315,7 +1317,7 @@ def test_no_divergence(tmp_path, monkeypatch):
     # and no countertrend_calc or pullback_calc, which need divergence;
     # range_calc doesn't with its default settings
     expected = (runner.RESULT_COLUMNS
-                + [runner.IC_COLUMN, runner.CONG_COLUMN]
+                + [runner.IC_COLUMN, runner.CONG_COLUMN, runner.CONG_AFTER_START_COLUMN]
                 + runner.BOUNCES_COLUMNS
                 + runner.BREAK_COLUMNS
                 + [runner.SMMA_COLUMN]
@@ -1420,6 +1422,21 @@ def test_cong_column(tmp_path, after, expected):
     assert (None if pd.isna(got) else got) == expected
 
 
+@pytest.mark.parametrize("after,expected", [
+    # after the start's candle 6, 3 INSIDE candles: SELLERS closes below the
+    # bodies of candle 6 and the window, so a window of 3
+    ([INSIDE] * 3 + [SELLERS] + [INSIDE] * 2, 3),
+    # 2 INSIDE candles: too short, though the window after the IC counts 3
+    ([INSIDE] * 2 + [SELLERS] + [INSIDE] * 3, 0),
+    ([INSIDE] + [SELLERS] + [INSIDE] * 4, 0),
+    # still running at the last candle
+    ([INSIDE] * 6, None),
+])
+def test_cong_after_start_column(tmp_path, after, expected):
+    got = cong_results(tmp_path, after)[runner.CONG_AFTER_START_COLUMN].iloc[0]
+    assert (None if pd.isna(got) else got) == expected
+
+
 # a short entered in candle 6 at 0.6370, with its SL at 0.6390. SL_HIT goes
 # up through it (buyers in control: against the trade, so congestion);
 # SL_INSIDE candles stay inside SL_HIT.
@@ -1439,6 +1456,8 @@ def test_cong_window_stops_when_the_trade_ends(tmp_path):
     # candle 6, 3 INSIDE and SL_HIT: the trade ended in the 5th candle, so
     # the window stops there instead of running on with SL_INSIDE
     assert r[runner.CONG_COLUMN] == 5
+    # after the start's candle 6: 3 INSIDE and SL_HIT
+    assert r[runner.CONG_AFTER_START_COLUMN] == 4
 
 
 def test_cong_settings_and_no_cong(tmp_path):
@@ -1448,11 +1467,16 @@ def test_cong_settings_and_no_cong(tmp_path):
     # a window of 3 is too short if 4 are needed
     results = cong_results(tmp_path, after, cong=CongestionParams(min_candles=4))
     assert results[runner.CONG_COLUMN].tolist() == [0]
+    # and a window of 2 after the start counts if 2 are enough
+    results = cong_results(tmp_path, after, cong=CongestionParams(min_candles=2))
+    assert results[runner.CONG_AFTER_START_COLUMN].tolist() == [2]
     # the IC column can be left out, and congestion still counted from it
     results = cong_results(tmp_path, after, ic=False)
     assert runner.IC_COLUMN not in results.columns
     assert results[runner.CONG_COLUMN].tolist() == [3]
-    assert runner.CONG_COLUMN not in cong_results(tmp_path, after, cong=False).columns
+    results = cong_results(tmp_path, after, cong=False)
+    assert runner.CONG_COLUMN not in results.columns
+    assert runner.CONG_AFTER_START_COLUMN not in results.columns
 
 
 def test_no_ic_no_cong(tmp_path):

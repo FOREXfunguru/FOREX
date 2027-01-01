@@ -20,7 +20,7 @@ A Python library for working with forex price data from the OANDA v3 REST API. I
 | `src/forex/candle.py` | `Candle` and `CandleList` (RSI, plotting, pickling) |
 | `src/forex/candlelist_utils.py` | `calc_SR`, `calc_atr`, `calc_diff` |
 | `src/forex/indecision.py` | `find_ic`, `ICParams`: the indecision candle (IC) at a trade's start, a doji or reversal candle at its S/R level |
-| `src/forex/congestion.py` | `in_control`, `congestion_after`, `CongestionParams`: the congestion window after the IC |
+| `src/forex/congestion.py` | `in_control`, `congestion_after`, `CongestionParams`: the congestion window after the IC, or after the candle containing a trade's start |
 | `src/forex/bounces.py` | `find_bounces`, `BounceParams`: bounces off a trade's S/R level before its start |
 | `src/forex/breaks.py` | `find_last_break`, `BreakParams`: the last clear break of a trade's S/R level before its start, used by `journal_runner` for the days since it broke |
 | `src/forex/smma.py` | `smma`, `smma_distance`, `SMMAParams`: the smoothed moving average (TradingView's SMMA) of the closes, and its distance from a trade's start in pips, used by `journal_runner` |

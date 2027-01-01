@@ -104,6 +104,9 @@ IC_COLUMN = f"ic{DIVERGENCE_SUFFIX}"
 # congestion window right after the IC, where the trade's side isn't in
 # control (see forex.congestion)
 CONG_COLUMN = f"cong_start{DIVERGENCE_SUFFIX}"
+# and the same counted after the candle containing the trade's start, which
+# takes the place of the IC
+CONG_AFTER_START_COLUMN = f"cong_after_start{DIVERGENCE_SUFFIX}"
 
 # Columns added by run_journal with bounces=True: the number of bounces off
 # the trade's S/R level before its start (see forex.bounces), and their
@@ -1146,6 +1149,23 @@ def cong_at(row, fetcher: CandleFetcher, end: datetime,
                             end=exit_utc)
 
 
+def cong_after_start_at(row, fetcher: CandleFetcher, end: datetime,
+                        params: Optional[CongestionParams] = None,
+                        exit_utc: Optional[datetime] = None) -> Optional[int]:
+    """The number of candles in the congestion window right after the
+    candle containing a loaded journal row's start (see forex.congestion):
+    as cong_at, with the start's candle in the place of the IC, so the window
+    begins with the candle after it. 0 if the window is too short to count;
+    None if it runs past 'end' or the latest candle."""
+    start, period = _utc_start(row), candle_period(row["timeframe"])
+    candles = fetcher.candles(row["pair"], row["timeframe"], start - period, end).candles
+    first = next((c for c in candles if c.time <= start < c.time + period), None)
+    if first is None:
+        return None
+    return congestion_after(candles, first, row["pair"], row["type"], params,
+                            end=exit_utc)
+
+
 # Reversal after the SL
 
 def _reversal_window(start: datetime, timeframe: str, params: ReversalParams,
@@ -1445,10 +1465,11 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
             sets the HArea. False leaves it out.
         cong: add CONG_COLUMN, the number of candles in the congestion
               window after the IC, where the trade's side isn't in control
-              (see forex.congestion), with the default
+              (see forex.congestion), and CONG_AFTER_START_COLUMN, the same
+              after the candle containing the start, with the default
               settings or those of a CongestionParams given here. The IC is
               found with the settings of 'ic' (the defaults if it's False).
-              False leaves it out.
+              False leaves them out.
         bounces: add BOUNCES_COLUMNS, the bounces off each trade's SR before
                  its start (see forex.bounces), with the default settings or
                  those of a BounceParams given here. False leaves them out.
@@ -1520,7 +1541,7 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
         and, with 'ic', IC_COLUMN:
             ic_calc            open time of the trade's indecision candle;
                                empty when no candle qualifies
-        and, with 'cong', CONG_COLUMN:
+        and, with 'cong', CONG_COLUMN and CONG_AFTER_START_COLUMN:
             cong_start_calc    candles right after the IC moving sideways
                                or against the trade, until the trade's side
                                closes more than 5 pips past the range of
@@ -1528,6 +1549,10 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                                0 if fewer than 3; empty without an
                                IC, or if the window is still running at the
                                last candle available
+            cong_after_start_calc
+                               the same, counted from the candle after the
+                               one containing the start; empty only if the
+                               window is still running
         and, with 'bounces', BOUNCES_COLUMNS:
             bounces_calc       number of bounces off the SR in the 1000
                                candles before the start: resistance for a
@@ -1748,6 +1773,8 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
                 row[CONG_COLUMN] = cong_at(journal_row, fetcher, end,
                                            find_ic_with, cong_params,
                                            exit_utc=row["_exit_utc"])
+                row[CONG_AFTER_START_COLUMN] = cong_after_start_at(
+                    journal_row, fetcher, end, cong_params, exit_utc=row["_exit_utc"])
         if bounce_params is not None:
             for row, (_, journal_row) in zip(rows, df.iterrows()):
                 tf = bounces_timeframe or journal_row["timeframe"]
@@ -1839,7 +1866,7 @@ def run_journal(path, output=None, strategy: str = "fixed", expires: int = 4,
     added = (RESULT_COLUMNS
              + (DIVERGENCE_COLUMNS if div_params is not None else [])
              + ([IC_COLUMN] if ic_params is not None else [])
-             + ([CONG_COLUMN] if cong_params is not None else [])
+             + ([CONG_COLUMN, CONG_AFTER_START_COLUMN] if cong_params is not None else [])
              + (BOUNCES_COLUMNS if bounce_params is not None else [])
              + (BREAK_COLUMNS if break_params is not None else [])
              + ([SMMA_COLUMN] if smma_params is not None else [])
@@ -1985,10 +2012,11 @@ def main(argv=None) -> int:
                         help="don't add the ic_calc column (the open time of "
                              "each trade's indecision candle)")
     parser.add_argument("--no-cong", action="store_true",
-                        help="don't add the cong_start_calc column (the "
-                             "number of candles after each trade's "
-                             "indecision candle where the trade's side isn't "
-                             "in control)")
+                        help="don't add the cong_start_calc and "
+                             "cong_after_start_calc columns (the number of "
+                             "candles after each trade's indecision candle, "
+                             "and after its start's candle, where the "
+                             "trade's side isn't in control)")
     parser.add_argument("--no-bounces", action="store_true",
                         help="don't add the bounces_calc and "
                              "bounces_times_calc columns (bounces off each "
