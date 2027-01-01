@@ -33,11 +33,9 @@ srs = calc_SR(PivotList(clist=clist))
 print(srs.print())
 ```
 ```
-Selected number of pivot threshold: 4.0
-Selected tot score threshold: 1263.1
 #pair timeframe upper-price-lower no_pivots tot_score
-AUD_USD D 0.6779-0.6754-0.6729 4.0 1345.9
-AUD_USD D 0.7079-0.7054-0.7029 4.0 1319.7
+AUD_USD D 0.6719-0.6694-0.6669 2.0 810.2
+AUD_USD D 0.7019-0.6994-0.6969 3.0 895.3
 ```
 
 ## Documentation

@@ -1,9 +1,10 @@
+import copy
 import logging
 import datetime
 import matplotlib.pyplot as plt
 import numpy as np
 
-from forex.utils import periodToDelta, substract_pips2price, add_pips2price
+from forex.utils import substract_pips2price, add_pips2price
 from forex.params import gparams, pivots_params
 from forex.segment import SegmentList, Segment
 from forex.zigzag import peak_valley_pivots, pivots_to_modes
@@ -55,20 +56,19 @@ class Pivot(object):
 
         extension_needed = True
         while extension_needed is True:
-            # reduce start of self.pre by one candle in order to retrieve
-            # the previous segment by its end
-            start_dt = self.pre.start() \
-                - periodToDelta(1, self.candle.granularity)
-
-            s = slist.fetch_by_end(start_dt)
+            # the previous segment: the last one ending before self.pre
+            # starts. Looking it up by time order, rather than one candle
+            # before the start, works across weekends, and can't return
+            # self.pre itself, as a lookup with a tolerance could on H1
+            s = next((seg for seg in reversed(slist.slist)
+                      if seg.end() < self.pre.start()), None)
             if s is None:
                 # This is not necessarily an error, it could be that there is
                 # not the required Segment in slist because it is out of the
                 # time period
-                p_logger.debug("No Segment could be retrieved for pivot "
-                               f"falling in time {self.candle.time} "
-                               f"by using s.fetch_by_end and date: {start_dt} "
-                               "in function 'merge_pre'")
+                p_logger.debug("No Segment before the one starting at "
+                               f"{self.pre.start()} for pivot falling in time "
+                               f"{self.candle.time} in function 'merge_pre'")
                 extension_needed = False
                 continue
             if self.pre.type == s.type:
@@ -113,20 +113,16 @@ class Pivot(object):
 
         extension_needed = True
         while extension_needed is True:
-            # increase end of self.aft by one candle
-            start_dt = self.aft.end()+periodToDelta(1,
-                                                    self.candle.granularity)
-
-            # fetch next segment
-            s = slist.fetch_by_start(start_dt)
+            # the next segment: the first one starting after self.aft ends
+            s = next((seg for seg in slist.slist
+                      if seg.start() > self.aft.end()), None)
             if s is None:
                 # This is not necessarily an error, it could be that there is
                 # not the required Segment in slist
                 # because it is out of the time period
-                p_logger.debug("No Segment could be retrieved for pivot"
-                               f"falling in time {self.candle.time} by "
-                               f"using s.fetch_by_start and date: {start_dt} "
-                               "in function 'merge_aft'")
+                p_logger.debug("No Segment after the one ending at "
+                               f"{self.aft.end()} for pivot falling in time "
+                               f"{self.candle.time} in function 'merge_aft'")
                 extension_needed = False
                 continue
             if self.aft.type == s.type:
@@ -180,17 +176,23 @@ class Pivot(object):
 
         return round(score_pre+score_aft, 2)
 
-    def adjust_pivottime(self, clistO):
+    def adjust_pivottime(self, clistO, type: int = None):
         """Function to adjust the pivot time
         This is necessary as sometimes the Zigzag algorithm
         does not find the correct pivot.
 
+        For a valley (type 1) it returns the last candle of 'clistO' if it's
+        red, and otherwise the candle before the run of green candles at its
+        end. For a peak (type -1) it's the same with the colours swapped.
+
         Arguments:
             clistO : CandleList object used to identify the
                      PivotList
+            type : 1 or -1, to search as for that type instead of self.type
         Returns:
             New adjusted datetime
         """
+        type = self.type if type is None else type
         # reduce index by 1 so start candle+1
         # is not included
         clist = clistO.candles
@@ -204,22 +206,22 @@ class Pivot(object):
                 new_pc = cObj
                 continue
             if pre_colour is None:
-                if cObj.colour == 'green' and self.type == -1:
+                if cObj.colour == 'green' and type == -1:
                     new_pc = cObj
                     it = False
-                elif cObj.colour == 'red' and self.type == 1:
+                elif cObj.colour == 'red' and type == 1:
                     new_pc = cObj
                     it = False
                 pre_colour = cObj.colour
                 ix -= 1
-            elif self.type == -1:
+            elif type == -1:
                 if cObj.colour == 'red' and cObj.colour == pre_colour:
                     ix -= 1
                     continue
                 else:
                     new_pc = cObj
                     it = False
-            elif self.type == 1:
+            elif type == 1:
                 if cObj.colour == 'green' and cObj.colour == pre_colour:
                     ix -= 1
                     continue
@@ -255,16 +257,17 @@ class PivotList(object):
     def __init__(self, clist, pivots=None, slist=None,
                  th_bounces: float = None) -> None:
         self.clist = clist
+        # the zigzag threshold, kept so that pivots recomputed on part of
+        # self.clist use the same one
+        self.th_bounces = th_bounces if th_bounces is not None \
+            else pivots_params.th_bounces
         if pivots is not None:
             assert slist is not None, "Error!. SegmentList needs to "
             "be provided"
             self.slist = slist
             self.pivots = pivots
         else:
-            if th_bounces:
-                po_l, segs = self._get_pivotlist(th_bounces)
-            else:
-                po_l, segs = self._get_pivotlist(pivots_params.th_bounces)
+            po_l, segs = self._get_pivotlist(self.th_bounces)
             self.pivots = po_l
             self.slist = SegmentList(slist=segs,
                                      instrument=clist.instrument)
@@ -327,10 +330,12 @@ class PivotList(object):
             segs.append(s)
             pre_s = s
 
-        # add last Pivot
+        # add last Pivot. Its type is the direction after it, like the
+        # others': the opposite of the leg into it, whose direction is
+        # modes[ixs[-1]]
         cl = self.clist.candles[ixs[-1]]
         cl.granularity = self.clist.granularity
-        l_pivot = Pivot(type=modes[ixs[-1]],
+        l_pivot = Pivot(type=-modes[ixs[-1]],
                         candle=cl,
                         pre=pre_s,
                         aft=None)
@@ -354,7 +359,8 @@ class PivotList(object):
 
         return PivotList(pivots=pl,
                          clist=self.clist,
-                         slist=self.slist)
+                         slist=self.slist,
+                         th_bounces=self.th_bounces)
 
     def print_pivots_dates(self) -> list:
         '''Function to generate a list with the datetimes of the different
@@ -384,14 +390,20 @@ class PivotList(object):
 
     def inarea_pivots(self, price: float, last_pivot: bool = True):
         '''
-        Function to identify the candles for which price is in the area defined
-        by SR+HRpips and SR-HRpips
+        Function to identify the pivots for which price is in the area
+        defined by price+hr_pips and price-hr_pips
+
+        A pivot is in the area when its candle's close is, or its low for a
+        valley (type 1) or its high for a peak (type -1). Each pivot
+        returned is a copy, with its 'pre' and 'aft' segments merged with
+        their neighbours as set in pivots_params, and its score recalculated
+        from the merged segments. The pivots and segments of this PivotList
+        are left as they are.
 
         Arguments:
-            pivots: PivotList object
-            SR: price of the S/R area
+            price: price of the S/R area
             last_pivot: If True, then the last pivot will be considered as
-                        it is part of the setup.
+                        it is part of the setup, wherever it is.
 
         Returns:
             PivotList with the pivots that are in the area centered at 'price'
@@ -411,55 +423,45 @@ class PivotList(object):
         for p in self.pivots:
             # always consider the last pivot in bounces.plist as in_area as
             # this part of the entry setup
-            if self.pivots[-1].candle.time == p.candle.time \
-                 and last_pivot is True:
-                adj_t = p.adjust_pivottime(clistO=self.clist)
+            if p is self.pivots[-1] and last_pivot is True:
+                # back to where the last run of candles into it began: the
+                # search for the type of the leg into it
+                adj_t = p.adjust_pivottime(clistO=self.clist, type=-p.type)
                 newclist = self.clist.slice(start=self.clist.candles[0].time,
                                             end=adj_t)
-                newpl = PivotList(clist=newclist)
-                newp = newpl._get_pivotlist(pivots_params.th_bounces)[0][-1]
-                if pivots_params.runmerge_pre is True and newp.pre is not None:
-                    newp.merge_pre(slist=self.slist,
-                                   n_candles=pivots_params.n_candles,
-                                   diff_th=pivots_params.diff_th)
-                if pivots_params.runmerge_aft is True and newp.aft is not None:
-                    newp.merge_aft(slist=self.slist,
-                                   n_candles=pivots_params.n_candles,
-                                   diff_th=pivots_params.diff_th)
-                pl.append(newp)
-            else:
-                part_list = ['c']
-                if p.type == 1:
-                    part_list.append('h')
-                elif p.type == -1:
-                    part_list.append('l')
-
-                for part in part_list:
-                    price = getattr(p.candle, part)
-                    # only consider pivots in the area
-                    if price >= lower and price <= upper:
-                        # check if this pivot already exists in pl
-                        p_seen = False
-                        for op in pl:
-                            if op.candle.time == p.candle.time:
-                                p_seen = True
-                        if p_seen is False:
-                            p_logger.debug(f"Pivot {p.candle.time} identified in area")
-                            if pivots_params.runmerge_pre is True and \
-                                    p.pre is not None:
-                                p.merge_pre(slist=self.slist,
-                                            n_candles=pivots_params.n_candles,
-                                            diff_th=pivots_params.diff_th)
-                            if pivots_params.runmerge_aft is True and \
-                                    p.aft is not None:
-                                p.merge_aft(slist=self.slist,
-                                            n_candles=pivots_params.n_candles,
-                                            diff_th=pivots_params.diff_th)
-                            pl.append(p)
+                newp = PivotList(clist=newclist,
+                                 th_bounces=self.th_bounces).pivots[-1]
+                pl.append(self._merged(newp))
+                continue
+            # the close, and the low of a valley or the high of a peak
+            parts = ("c", "l" if p.type == 1 else "h")
+            if any(lower <= getattr(p.candle, part) <= upper
+                   for part in parts):
+                p_logger.debug(f"Pivot {p.candle.time} identified in area")
+                pl.append(self._merged(p))
 
         return PivotList(clist=self.clist,
                          pivots=pl,
-                         slist=self.slist)
+                         slist=self.slist,
+                         th_bounces=self.th_bounces)
+
+    def _merged(self, p: Pivot) -> Pivot:
+        """A copy of 'p' whose 'pre' and 'aft' segments are merged with
+        their neighbours in self.slist, as set in pivots_params, and whose
+        score is recalculated from them. 'p' and its segments, which it
+        shares with the neighbouring pivots, aren't changed."""
+        new = Pivot(type=p.type, candle=p.candle, pre=copy.copy(p.pre),
+                    aft=copy.copy(p.aft), score=p.score)
+        if pivots_params.runmerge_pre is True and new.pre is not None:
+            new.merge_pre(slist=self.slist,
+                          n_candles=pivots_params.n_candles,
+                          diff_th=pivots_params.diff_th)
+        if pivots_params.runmerge_aft is True and new.aft is not None:
+            new.merge_aft(slist=self.slist,
+                          n_candles=pivots_params.n_candles,
+                          diff_th=pivots_params.diff_th)
+        new.score = new.calc_score()
+        return new
 
     def calc_itrend(self):
         '''Function to calculate the datetime for the start of this CandleList,
@@ -470,18 +472,18 @@ class PivotList(object):
             Merged Segment object containing the trend_i
         '''
         p_logger.debug("Running calc_itrend")
-        for p in reversed(self.pivots):
-            adj_t = p.adjust_pivottime(clistO=self.clist)
-            start = self.pivots[0].candle.time
-            newclist = self.clist.slice(start=start,
-                                        end=adj_t)
-            newp = PivotList(clist=newclist).pivots[-1]
-            newp.merge_pre(slist=self.slist,
-                           n_candles=pivots_params.n_candles,
-                           diff_th=pivots_params.diff_th)
-            return newp.pre
-
-        p_logger.debug("Done clac_itrend")
+        # back to where the last run of candles into the last pivot began:
+        # the search for the type of the leg into it
+        last = self.pivots[-1]
+        adj_t = last.adjust_pivottime(clistO=self.clist, type=-last.type)
+        newclist = self.clist.slice(start=self.pivots[0].candle.time,
+                                    end=adj_t)
+        newp = PivotList(clist=newclist, th_bounces=self.th_bounces).pivots[-1]
+        newp.merge_pre(slist=self.slist,
+                       n_candles=pivots_params.n_candles,
+                       diff_th=pivots_params.diff_th)
+        p_logger.debug("Done calc_itrend")
+        return newp.pre
 
     def plot_pivots(self, outfile_prices: str, outfile_rsi: str):
         '''Function to plot all pivots that are in the area

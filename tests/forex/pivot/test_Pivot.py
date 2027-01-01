@@ -1,5 +1,7 @@
+from forex.candle import Candle
 from forex.params import pivots_params
-from forex.pivot import PivotList
+from forex.pivot import Pivot, PivotList
+from forex.segment import Segment, SegmentList
 
 import pytest
 import datetime
@@ -114,3 +116,36 @@ def test_adjust_pivottime(pivotlist, ix, new_b):
                                                            end=end_t))
 
     assert new_b == newt
+
+
+def _h1_segment(type, hours, closes):
+    """A Segment of H1 candles starting at the given hours of 4 Jan 2021"""
+    candles = [Candle(time=datetime.datetime(2021, 1, 4, h), o=c, h=c + 0.001,
+                      c=c, l=c - 0.001) for h, c in zip(hours, closes)]
+    for c in candles:
+        # as PivotList sets it on its pivots' candles
+        c.granularity = "H1"
+    return Segment(type=type, clist=candles, instrument="AUD_USD")
+
+
+def test_merge_one_candle_segments_on_H1():
+    """On H1, a one-candle 'pre' or 'aft' segment is merged with its
+    neighbour, not with itself"""
+    first = _h1_segment(-1, (1, 2), (0.7700, 0.7650))
+    mid = _h1_segment(-1, (3,), (0.7600,))
+    last = _h1_segment(-1, (4,), (0.7550,))
+    slist = SegmentList(slist=[first, mid, last], instrument="AUD_USD")
+
+    pivot = Pivot(type=1, candle=mid.clist[0],
+                  pre=Segment(type=-1, clist=list(mid.clist),
+                              instrument="AUD_USD"),
+                  aft=Segment(type=-1, clist=list(mid.clist),
+                              instrument="AUD_USD"))
+    pivot.merge_pre(slist=slist, n_candles=pivots_params.n_candles,
+                    diff_th=pivots_params.diff_th)
+    pivot.merge_aft(slist=slist, n_candles=pivots_params.n_candles,
+                    diff_th=pivots_params.diff_th)
+
+    assert [c.time.hour for c in pivot.pre.clist] == [1, 2, 3]
+    assert [c.time.hour for c in pivot.aft.clist] == [3, 4]
+

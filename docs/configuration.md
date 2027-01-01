@@ -28,7 +28,7 @@ Some consequences of working this way:
 | Name | Default | Used for |
 |---|---|---|
 | `rsi_period` | `14` | RSI period in `CandleList.calc_rsi` |
-| `i_pips` | `30` | `calc_SR` tests price levels every `2 × i_pips` pips |
+| `i_pips` | `25` | `calc_SR` tests price levels every `2 × i_pips` pips. Keep it at most `pivots_params.hr_pips`, so the areas of consecutive levels touch |
 | `times` | `3` | `calc_SR` keeps only the best of levels closer than `times` steps |
 | `min` | `5` | `CandleList.get_lasttime` ignores the most recent `min` candles |
 
@@ -40,7 +40,7 @@ Some consequences of working this way:
 | `hr_pips` | `25` | half-width in pips of the area used by `inarea_pivots`, and of the areas returned by `calc_SR` |
 | `n_candles` | `18` | segments shorter than this are merged with their neighbours |
 | `diff_th` | `50` | % difference in pips above which segments are not merged |
-| `runmerge_pre`, `runmerge_aft` | `True` | merge the segment before or after a pivot in `inarea_pivots` |
+| `runmerge_pre`, `runmerge_aft` | `True` | merge the segment before or after each pivot `inarea_pivots` returns, on a copy, and recalculate its score |
 | `plot` | `False` | make `TradeBot.scan` save a plot and a text report of each S/R calculation to `gparams.outdir` |
 
 ## `tradebot_params`: trade bot
