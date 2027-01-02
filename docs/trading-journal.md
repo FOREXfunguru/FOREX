@@ -642,6 +642,8 @@ The results file and the summary then contain just those trades.
 
 Candles are downloaded in bulk and kept in memory: trades on the same pair and timeframe that are close in time share one download. The 4-trade journal above takes 16 requests with `--strategy fixed`: one per pair and timeframe, including the daily candles for the H12 trade's divergence and for each trade's breaks, and one more for each of two that need two downloads; one per trade for the minute candles of its entry candle, and one for its 5-minute candles, to find sudden moves; and one for the candles after the SL of the trade that hit it, to tell whether it reversed. It takes 21 with a strategy that also needs H8 candles, where two trades hit their SL, and 12 and 17 with `--no-spikes`. Replaying the same trades with `TradeJournal` takes 49 requests.
 
+Before the trades are run, the bulk downloads are made up to `apiparams.max_workers` (4) at a time (see [API settings](configuration.md#api-settings)). Set it to 1 to make them one after the other; the results are the same either way.
+
 To avoid downloads altogether, give `run_journal` a `CandleFetcher` that already holds your candles:
 
 ```python

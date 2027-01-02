@@ -11,7 +11,7 @@ import pandas as pd
 import matplotlib
 from pandas.plotting import register_matplotlib_converters
 
-from forex.utils import try_parsing_date, calculate_pips, pip_location
+from forex.utils import calculate_pips, pip_location
 from forex.params import clist_params
 
 register_matplotlib_converters()
@@ -54,10 +54,14 @@ class Candle(object):
         self.h = float(h)
         self.c = float(c)
         self.l = float(l)
-        for name, value in (("bid_o", bid_o), ("bid_h", bid_h), ("bid_l", bid_l),
-                            ("bid_c", bid_c), ("ask_o", ask_o), ("ask_h", ask_h),
-                            ("ask_l", ask_l), ("ask_c", ask_c)):
-            setattr(self, name, None if value is None else float(value))
+        self.bid_o = None if bid_o is None else float(bid_o)
+        self.bid_h = None if bid_h is None else float(bid_h)
+        self.bid_l = None if bid_l is None else float(bid_l)
+        self.bid_c = None if bid_c is None else float(bid_c)
+        self.ask_o = None if ask_o is None else float(ask_o)
+        self.ask_h = None if ask_h is None else float(ask_h)
+        self.ask_l = None if ask_l is None else float(ask_l)
+        self.ask_c = None if ask_c is None else float(ask_c)
         self.time = time
 
         if isinstance(self.time, str):
@@ -163,10 +167,7 @@ class CandleList(object):
             self.times = [c.time for c in candles]
         elif data:
             self.candles = [Candle(**d) for d in data]
-            self.times = [
-                try_parsing_date(d["time"]) if isinstance(d["time"], str) else d["time"]
-                for d in data
-            ]
+            self.times = [c.time for c in self.candles]
         else:
             self.candles = []
             self.times = []

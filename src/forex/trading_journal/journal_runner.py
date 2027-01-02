@@ -19,6 +19,8 @@ Or from the command line:
     forex-journal trades.csv -o results.csv
 """
 import argparse
+from bisect import bisect_left, bisect_right
+from concurrent.futures import ThreadPoolExecutor
 import copy
 import logging
 import numbers
@@ -33,6 +35,7 @@ import pandas as pd
 import requests
 
 from forex.api.oanda.connect import Connect, OandaAPIError, OandaAuthError
+from forex.api.params import Params as apiparams
 from forex.bounces import BounceParams, find_bounces
 from forex.breaks import Break, BreakParams, find_last_break
 from forex.candle import Candle, CandleList
@@ -660,7 +663,8 @@ class CandleFetcher:
     """Downloads candles from OANDA in bulk and keeps them in memory.
 
     Each range is fetched in chunks of up to CHUNK_CANDLES candles, and a
-    range already in memory is never fetched again.
+    range already in memory is never fetched again. 'prefetch' downloads
+    several ranges at the same time.
     """
 
     def __init__(self, price: str = "M"):
@@ -668,6 +672,9 @@ class CandleFetcher:
         ask), as for Connect.query"""
         self.price = price
         self._candles: Dict[Tuple[str, str], Dict[datetime, Candle]] = {}
+        # the open times of self._candles[key], sorted; missing when out of
+        # date, and sorted again when next needed
+        self._times: Dict[Tuple[str, str], List[datetime]] = {}
         self._fetched: Dict[Tuple[str, str], List[Tuple[datetime, datetime]]] = {}
         self.requests = 0
         # fixed for the fetcher's lifetime, so that ranges cut short at "now"
@@ -679,12 +686,16 @@ class CandleFetcher:
         """The candles that open between start and end (inclusive)."""
         end = min(end, self.now)
         key = (pair, timeframe)
-        if not any(s <= start and end <= e for s, e in self._fetched.get(key, [])):
-            self._download(pair, timeframe, start, end)
+        if not self._has(key, start, end):
+            self._store(pair, timeframe, start, end,
+                        *self._query(pair, timeframe, start, end))
         store = self._candles.get(key, {})
-        selected = [store[t] for t in sorted(store) if start <= t <= end]
+        times = self._times.get(key)
+        if times is None:
+            times = self._times[key] = sorted(store)
+        selected = times[bisect_left(times, start):bisect_right(times, end)]
         return CandleList(instrument=pair, granularity=timeframe,
-                          candles=selected)
+                          candles=[store[t] for t in selected])
 
     def add(self, clist: CandleList, start: Optional[datetime] = None,
             end: Optional[datetime] = None) -> None:
@@ -699,15 +710,51 @@ class CandleFetcher:
         store = self._candles.setdefault(key, {})
         for c in clist.candles:
             store[c.time] = c
+        self._times.pop(key, None)
         if clist.candles or (start and end):
             start = start or clist.candles[0].time
             end = end or clist.candles[-1].time
             self._fetched.setdefault(key, []).append((start, end))
 
-    def _download(self, pair, timeframe, start, end) -> None:
+    def prefetch(self, ranges: List[Tuple[str, str, datetime, datetime]]) -> None:
+        """Download the ranges, given as (pair, timeframe, start, end), that
+        aren't in memory yet, up to apiparams.max_workers of them at the same
+        time. What's kept is the same as with candles() on each range."""
+        if apiparams.max_workers < 1:
+            raise ValueError(f"apiparams.max_workers must be at least 1, "
+                             f"not {apiparams.max_workers}")
+        todo = []
+        for pair, timeframe, start, end in ranges:
+            end = min(end, self.now)
+            if not self._has((pair, timeframe), start, end):
+                todo.append((pair, timeframe, start, end))
+        if apiparams.max_workers == 1 or len(todo) <= 1:
+            for job in todo:
+                self._store(*job, *self._query(*job))
+            return
+        with ThreadPoolExecutor(max_workers=min(apiparams.max_workers,
+                                                len(todo))) as pool:
+            futures = [pool.submit(self._query, *job) for job in todo]
+            try:
+                # stored here, in this thread and in order, not by the workers
+                for job, future in zip(todo, futures):
+                    self._store(*job, *future.result())
+            except BaseException:
+                for future in futures:
+                    future.cancel()
+                raise
+
+    def _has(self, key: Tuple[str, str], start: datetime, end: datetime) -> bool:
+        """Whether the candles from start to end are already in memory"""
+        return any(s <= start and end <= e for s, e in self._fetched.get(key, []))
+
+    def _query(self, pair, timeframe, start, end) -> Tuple[List[Candle], int]:
+        """Download the candles from start to end. Returns them and the
+        number of requests it took. It changes nothing in the fetcher, so
+        several can run at the same time."""
         period = candle_period(timeframe)
         conn = Connect(instrument=pair, granularity=timeframe)
-        store = self._candles.setdefault((pair, timeframe), {})
+        candles, requests = [], 0
         chunk_start = start.replace(microsecond=0)
         while chunk_start <= end:
             # Ask for a number of candles, not an end time: OANDA rejects end
@@ -719,14 +766,23 @@ class CandleFetcher:
             # with no trading
             clist = conn.query(chunk_start.isoformat(), count=count,
                                raise_errors=True, price=self.price)
-            self.requests += 1
-            for c in clist.candles:
-                if c.time <= end:
-                    store[c.time] = c
+            requests += 1
+            candles.extend(c for c in clist.candles if c.time <= end)
             if len(clist.candles) < count:
                 break   # reached the latest price
             chunk_start = clist.candles[-1].time + period
-        self._fetched.setdefault((pair, timeframe), []).append((start, end))
+        return candles, requests
+
+    def _store(self, pair, timeframe, start, end, candles: List[Candle],
+               requests: int) -> None:
+        """Keep the candles downloaded for a range, and mark it as held"""
+        key = (pair, timeframe)
+        store = self._candles.setdefault(key, {})
+        for c in candles:
+            store[c.time] = c
+        self._times.pop(key, None)
+        self._fetched.setdefault(key, []).append((start, end))
+        self.requests += requests
 
 
 # Running trades
@@ -809,11 +865,11 @@ def _prefetch(df: pd.DataFrame, fetcher: CandleFetcher, strategy: str,
 def _fetch_windows(needed: Dict[Tuple[str, str], List[Tuple[datetime, datetime]]],
                    fetcher: CandleFetcher) -> None:
     """Download the time ranges in 'needed', by pair and timeframe, merging
-    those that are close in time into one download."""
-    for (pair, tf), windows in needed.items():
-        gap = candle_period(tf) * 1000
-        for s, e in _merge(windows, gap):
-            fetcher.candles(pair, tf, s, e)
+    those that are close in time into one download. Several are downloaded at
+    the same time (see CandleFetcher.prefetch)."""
+    fetcher.prefetch([(pair, tf, s, e)
+                      for (pair, tf), windows in needed.items()
+                      for s, e in _merge(windows, candle_period(tf) * 1000)])
 
 
 def _both_hit_resolver(fetcher: CandleFetcher):
