@@ -18,3 +18,6 @@ class Params:
     max_tries: int = 5
     # Seconds to wait between tries
     retry_cooloff: int = 5
+    # Ranges of candles CandleFetcher.prefetch downloads at the same time;
+    # 1 downloads them one after the other
+    max_workers: int = 4

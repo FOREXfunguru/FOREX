@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 
 import forex.trading_journal.journal_runner as runner
+from forex.api.oanda.connect import OandaAPIError
 from forex.candle import Candle, CandleList
 from forex.trading_journal.journal_runner import (CandleFetcher, JournalError,
                                                   load_journal, main,
@@ -157,6 +158,63 @@ def test_fetcher_stops_at_the_latest_price(monkeypatch):
     assert [start[:10] for start, _ in asked] == ["2019-01-01", "2019-01-06",
                                                   "2019-01-11"]
     assert fetcher.requests == len(asked)
+
+
+@pytest.mark.parametrize("workers", [1, 4])
+def test_fetcher_prefetch(monkeypatch, workers):
+    """prefetch keeps what candles() would, with one download per range
+    not held yet, however many run at the same time"""
+    asked = fake_api(monkeypatch)
+    monkeypatch.setattr(runner.apiparams, "max_workers", workers)
+    monkeypatch.setattr(runner, "CHUNK_CANDLES", 10)
+    start = dt.datetime(2019, 1, 1, 22)
+    ranges = [("AUD_USD", "D", start, start + dt.timedelta(days=24)),
+              ("EUR_USD", "D", start, start + dt.timedelta(days=4)),
+              ("AUD_USD", "D", start + dt.timedelta(days=100),
+               start + dt.timedelta(days=104))]
+    fetcher = CandleFetcher()
+    fetcher.add(daily(start, [0.7] * 5, pair="GBP_USD"))
+    fetcher.prefetch(ranges + [("GBP_USD", "D", start,
+                                start + dt.timedelta(days=4))])
+    # 3 + 1 + 1 requests, in any order; GBP_USD is held already
+    assert fetcher.requests == 5
+    day = lambda n: (start + dt.timedelta(days=n)).isoformat()   # noqa: E731
+    assert sorted(asked) == sorted([(day(0), 10), (day(10), 10), (day(20), 5),
+                                    (day(0), 5), (day(100), 5)])
+
+    sequential = CandleFetcher()
+    for pair, tf, s, e in ranges:
+        sequential.candles(pair, tf, s, e)
+    for pair, tf, s, e in ranges:
+        assert ([c.time for c in fetcher.candles(pair, tf, s, e).candles]
+                == [c.time for c in sequential.candles(pair, tf, s, e).candles])
+    assert fetcher.requests == 5   # all served from memory now
+
+
+def test_fetcher_prefetch_raises_a_failed_download(monkeypatch):
+    """An error in one download is raised, and nothing is kept for it"""
+    fake_api(monkeypatch)
+    real = runner.Connect.query
+
+    def failing(self, start, **kwargs):
+        if self.instrument == "EUR_USD":
+            raise OandaAPIError("HTTP 400")
+        return real(self, start, **kwargs)
+
+    monkeypatch.setattr(runner.Connect, "query", failing)
+    start = dt.datetime(2019, 1, 1, 22)
+    fetcher = CandleFetcher()
+    with pytest.raises(OandaAPIError):
+        fetcher.prefetch([("AUD_USD", "D", start, start + dt.timedelta(days=4)),
+                          ("EUR_USD", "D", start, start + dt.timedelta(days=4))])
+    assert not fetcher._has(("EUR_USD", "D"), start,
+                            start + dt.timedelta(days=4))
+
+
+def test_fetcher_prefetch_needs_a_worker(monkeypatch):
+    monkeypatch.setattr(runner.apiparams, "max_workers", 0)
+    with pytest.raises(ValueError, match="max_workers"):
+        CandleFetcher().prefetch([])
 
 
 def test_fetcher_never_asks_for_the_future(monkeypatch):

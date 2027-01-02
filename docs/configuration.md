@@ -249,6 +249,7 @@ apiparams.timeout = 60
 | `timeout` | `30` | seconds to wait for a response |
 | `max_tries` | `5` | attempts for a request that fails with a network error or timeout |
 | `retry_cooloff` | `5` | seconds between attempts |
+| `max_workers` | `4` | bulk downloads `forex-journal` makes at the same time, before running the trades (`CandleFetcher.prefetch`); `1` makes them one after the other |
 
 The default URL is OANDA's live (fxTrade) API. For a practice account, set `apiparams.url = "https://api-fxpractice.oanda.com/v3/instruments/"` and use a practice-account token.
 

@@ -7,10 +7,8 @@ import datetime
 import time
 import logging
 import requests
-import re
 import os
 import json
-import flatdict
 import argparse
 from datetime import timedelta
 
@@ -103,27 +101,25 @@ class Connect(object):
 
         return real_decorator
 
-    def _process_data(self, data: List[flatdict.FlatDict], strip: bool = True):
-        """Process candle data
+    @staticmethod
+    def _process_data(data: List[Dict]) -> List[Dict]:
+        """The candles of an OANDA response as Candle arguments.
 
         Args:
-            data: data returned by API
-            strip: If True then remove 'complete' and 'volume' fields
+            data: the response's 'candles'
+
+        Returns:
+            a dict per candle: 'time' as a datetime, the mid prices as
+            o/h/l/c, and the bid and ask ones, when there, as bid_o, ...,
+            ask_c. The 'complete' and 'volume' fields are dropped.
         """
-        keys_to_remove = ["complete", "volume", "time"]
-        cldict = list()
+        cldict = []
         for candle in data:
-            atime = re.sub(r"\.\d+Z$", "", candle["time"])
-            if strip:
-                candle = {
-                    key: value
-                    for key, value in candle.items()
-                    if key not in keys_to_remove
-                }
-            candle["time"] = atime
-            # mid prices become o/h/l/c; bid and ask ones bid_o, ask_o, ...
-            newc = {key.replace("mid.", "").replace("bid.", "bid_").replace("ask.", "ask_"): value
-                    for key, value in candle.items()}
+            # OANDA's times look like 2016-01-05T22:00:00.000000000Z (UTC)
+            newc = {"time": datetime.datetime.fromisoformat(candle["time"][:19])}
+            for part, prefix in (("mid", ""), ("bid", "bid_"), ("ask", "ask_")):
+                for key, value in candle.get(part, {}).items():
+                    newc[prefix + key] = value
             cldict.append(newc)
         return cldict
 
@@ -202,12 +198,10 @@ class Connect(object):
                 raise ConnectionError(resp.status_code)
             else:
                 data = json.loads(resp.content.decode("utf-8"))
-                newdata = [flatdict.FlatDict(c, delimiter=".") for c in data["candles"]]
-                newdata1 = self._process_data(data=newdata)
                 return CandleList(
                     instrument=self.instrument,
                     granularity=self.granularity,
-                    data=newdata1,
+                    data=self._process_data(data["candles"]),
                 )
         except ConnectionError as err:
             logging.exception(
